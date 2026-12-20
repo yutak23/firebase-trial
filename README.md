@@ -92,6 +92,70 @@ curl -s -H "x-goog-api-key: $GEMINI_API_KEY" \
 ただしこのリストに載っていても上記の理由で 404 になることがあるため、
 差し替え後は実際に 1 回呼び出して確認すること。
 
+## 家計簿データの抽出（スプレッドシート用）
+
+家計簿の明細を Firestore から一括で取り出し、CSV に書き出す。
+以前の BigQuery エクスポート（拡張機能）＋コネクテッドシートの代わりで、
+スプレッドシート側の集計（カテゴリー × 月など）はピボットテーブルで行う。
+背景は [docs/migration-to-cloudflare.md](docs/migration-to-cloudflare.md) のステップ0を参照。
+
+### 事前準備（初回のみ）
+
+Firebase プロジェクトの Firestore を読める Google アカウントでログインする。
+サービスアカウントの鍵は作らない。
+
+```bash
+gcloud auth application-default login
+# 「quota project」に関するエラーが出る場合
+gcloud auth application-default set-quota-project fir-cloud-functions-trial
+```
+
+### 実行
+
+```bash
+yarn export:books                                  # 全期間・全グループ
+yarn export:books --from 2024-01 --to 2024-12      # 期間を月単位で指定
+yarn export:books --group <groupId>                # グループを指定
+yarn export:books --help                           # オプション一覧
+```
+
+`export/books.csv` に出力される。
+
+| 列                        | 内容                                                                         |
+| ------------------------- | ---------------------------------------------------------------------------- |
+| `group_id` / `group_name` | グループ                                                                     |
+| `book_id`                 | 明細 ID                                                                      |
+| `date`                    | 日付（**日本時間**、`yyyy-MM-dd`）                                           |
+| `cateory`                 | カテゴリー ID（Firestore のフィールド名の typo のまま。未設定は `(未設定)`） |
+| `category_label`          | カテゴリーの表示名（食費、日用品費 …）                                       |
+| `price`                   | 金額（マイナスもそのまま）                                                   |
+| `payer` / `payer_name`    | 支払者の uid（または `joint`）と名前（`joint` は「共同」）                   |
+| `memo`                    | メモ                                                                         |
+
+- `date` / `cateory` / `price` / `payer` は以前のコネクテッドシートと同じ列名にしてあるため、
+  既存のピボットテーブルは参照先を差し替えるだけで使える
+- `=` `+` `-` `@` で始まる文字列の列（メモなど）は、スプレッドシートで数式として実行されないよう先頭に `'` を付けている
+- 期間指定の月も日本時間で判定する（UTC で切ると毎月1日 0〜9時の明細が前月に入るため）
+
+### スプレッドシートへの取り込み
+
+1. 取り込み先のシート（例: `明細`）を開き、`ファイル → インポート → アップロード` で `books.csv` を選ぶ
+2. `現在のシートを置換する` を選んでインポート（`date` が日付として認識されていることを確認）
+3. ピボットテーブルのデータ範囲がこのシートを指していれば、集計表も更新される
+
+> **出力ファイルは家計の情報を含む。このリポジトリは public なので絶対にコミットしないこと。**
+> `export/` は `.gitignore` 済み。`--out` でリポジトリ内の別の場所を指定すると警告を出す。
+
+### ローカルでの動作確認
+
+`FIRESTORE_EMULATOR_HOST` が設定されているとエミュレータから読む。
+
+```bash
+npx firebase emulators:exec --only firestore --project demo-export \
+  "yarn export:books --project demo-export"
+yarn test:scripts   # 変換処理の単体テスト
+```
+
 ## CI からの Cloud Functions デプロイ
 
 `.github/workflows/deploy.yaml` が main への push と手動実行(`workflow_dispatch`)で

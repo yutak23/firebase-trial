@@ -31,5 +31,18 @@ module.exports = {
 	},
 	rules: {
 		'import/no-extraneous-dependencies': ['warn', { packageDir: './' }]
-	}
+	},
+	overrides: [
+		{
+			// 手元で実行する Node.js の CLI スクリプト
+			files: ['scripts/**/*.mjs'],
+			env: { node: true, browser: false },
+			rules: {
+				// 実行結果を標準出力に出すのが役目のため
+				'no-console': 'off',
+				// Node.js の ESM は相対パスの import に拡張子が必須
+				'import/extensions': ['error', 'ignorePackages']
+			}
+		}
+	]
 };

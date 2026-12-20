@@ -10,13 +10,13 @@ Firebase の一部機能が将来使えなくなる・有料前提になるリ�
 
 ## 0. 方針（決定事項）
 
-| 論点              | 決定                                                                                                                      |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| 認証              | **Firebase Authentication を残す**。Firestore・App Check も当面残す                                                       |
-| 移行の進め方      | Cloud Functions の部分から、**影響の小さいところから1ステップずつ**。各ステップは単独でリリース・切り戻しできる単位にする |
-| BigQuery での分析 | **不要**。拡張機能と BigQuery は削除する                                                                                  |
-| 移行時の停止      | 許容する（ただし本計画ではデータ移行が発生しないため、基本的に停止は不要）                                                |
-| Gemini            | **無料枠を使う**（入力データが品質改善に使われる規約を了承済み）                                                          |
+| 論点         | 決定                                                                                                                                                                       |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 認証         | **Firebase Authentication を残す**。Firestore・App Check も当面残す                                                                                                        |
+| 移行の進め方 | Cloud Functions の部分から、**影響の小さいところから1ステップずつ**。各ステップは単独でリリース・切り戻しできる単位にする                                                  |
+| BigQuery     | 拡張機能と BigQuery は削除する。ただしスプレッドシートへの記録用に、**家計簿の明細を後から一括で抽出し、カテゴリー × 月で集計できる仕組み**を代わりに用意する（ステップ0） |
+| 移行時の停止 | 許容する（ただし本計画ではデータ移行が発生しないため、基本的に停止は不要）                                                                                                 |
+| Gemini       | **無料枠を使う**（入力データが品質改善に使われる規約を了承済み）                                                                                                           |
 
 **ゴール**: Blaze（従量課金）プランが必要な機能をすべて無くし、Firebase プロジェクトを無料の **Spark プラン**に戻す。
 残る Firebase 機能（Auth / Firestore / App Check）はすべて Spark で使える。
@@ -25,20 +25,20 @@ Firebase の一部機能が将来使えなくなる・有料前提になるリ�
 
 ## 1. 現状の棚卸し
 
-| 機能                                                 | 用途                                                               | 主な利用箇所                                             | 本計画での扱い                                   |
-| ---------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------- | ------------------------------------------------ |
-| Firebase Authentication                              | Google ログイン（FirebaseUI + compat API）                         | `src/views/WelcomeView.vue`, `src/firebase/auth.js`      | 残す                                             |
-| Cloud Firestore + ルール                             | 全データ保存と認可                                                 | `src/service/*.js`, `src/views/*.vue`, `firestore.rules` | 残す（ルールは一部追加）                         |
-| App Check（reCAPTCHA v3）                            | 関数の呼び出し元検証                                               | `src/firebase/index.js`                                  | 残す（トークンを Cloudflare 側で検証）           |
-| Cloud Functions `createGroupMemberUsers`             | グループ作成時に作成者を `member_users` に追加（Firestore トリガ） | `firebase-cloud-functions/index.js`                      | **削除**（ステップ2）                            |
-| Cloud Functions `scanReceipt`                        | レシート解析（Gemini 呼び出し）                                    | 同上, `src/service/receipt-service.js`                   | **Cloudflare へ移行**（ステップ3）               |
-| Cloud Functions `replyInvite`                        | 招待の承認（トランザクション）                                     | 同上, `src/views/UserInviteView.vue`                     | **クライアント + ルールへ置き換え**（ステップ4） |
-| Cloud Functions `testQuery`                          | BigQuery の検証用                                                  | 同上                                                     | **削除**（ステップ1）                            |
-| Secret Manager                                       | `GEMINI_API_KEY`                                                   | `scanReceipt`                                            | **削除**（Cloudflare の Secret へ）              |
-| Extensions `firestore-bigquery-export` ×5 + BigQuery | Firestore → BigQuery エクスポート                                  | `extensions/*.env`, `firebase.json`                      | **削除**（ステップ1）                            |
-| Google Analytics for Firebase                        | `getAnalytics()` の呼び出しのみ                                    | `src/firebase/index.js`                                  | 残す（任意で削除。Spark でも使える）             |
-| GitHub Actions + Workload Identity                   | functions のデプロイ                                               | `.github/workflows/deploy.yaml`                          | ルールのデプロイ用に縮小（ステップ5）            |
-| Hosting / アクセス制限                               | —                                                                  | —                                                        | 移行済み（Cloudflare Pages / Access）            |
+| 機能                                                 | 用途                                                                                | 主な利用箇所                                             | 本計画での扱い                                      |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------- |
+| Firebase Authentication                              | Google ログイン（FirebaseUI + compat API）                                          | `src/views/WelcomeView.vue`, `src/firebase/auth.js`      | 残す                                                |
+| Cloud Firestore + ルール                             | 全データ保存と認可                                                                  | `src/service/*.js`, `src/views/*.vue`, `firestore.rules` | 残す（ルールは一部追加）                            |
+| App Check（reCAPTCHA v3）                            | 関数の呼び出し元検証                                                                | `src/firebase/index.js`                                  | 残す（トークンを Cloudflare 側で検証）              |
+| Cloud Functions `createGroupMemberUsers`             | グループ作成時に作成者を `member_users` に追加（Firestore トリガ）                  | `firebase-cloud-functions/index.js`                      | **削除**（ステップ2）                               |
+| Cloud Functions `scanReceipt`                        | レシート解析（Gemini 呼び出し）                                                     | 同上, `src/service/receipt-service.js`                   | **Cloudflare へ移行**（ステップ3）                  |
+| Cloud Functions `replyInvite`                        | 招待の承認（トランザクション）                                                      | 同上, `src/views/UserInviteView.vue`                     | **クライアント + ルールへ置き換え**（ステップ4）    |
+| Cloud Functions `testQuery`                          | BigQuery の検証用                                                                   | 同上                                                     | **削除**（ステップ1）                               |
+| Secret Manager                                       | `GEMINI_API_KEY`                                                                    | `scanReceipt`                                            | **削除**（Cloudflare の Secret へ）                 |
+| Extensions `firestore-bigquery-export` ×5 + BigQuery | Firestore → BigQuery エクスポート（ここからスプレッドシートへ記録を書き出していた） | `extensions/*.env`, `firebase.json`                      | **抽出スクリプトに置き換えて削除**（ステップ0 → 1） |
+| Google Analytics for Firebase                        | `getAnalytics()` の呼び出しのみ                                                     | `src/firebase/index.js`                                  | 残す（任意で削除。Spark でも使える）                |
+| GitHub Actions + Workload Identity                   | functions のデプロイ                                                                | `.github/workflows/deploy.yaml`                          | ルールのデプロイ用に縮小（ステップ5）               |
+| Hosting / アクセス制限                               | —                                                                                   | —                                                        | 移行済み（Cloudflare Pages / Access）               |
 
 ## 2. 移行後の構成
 
@@ -83,22 +83,101 @@ Cloud Functions の代わりは、**既存の Cloudflare Pages プロジェク�
 
 ## 3. ステップ計画（影響の小さい順）
 
-| #   | ステップ                                                  | ユーザー影響                                               | 目安     |
-| --- | --------------------------------------------------------- | ---------------------------------------------------------- | -------- |
-| 1   | BigQuery 拡張機能・`testQuery` の削除                     | なし                                                       | 0.5日    |
-| 2   | `createGroupMemberUsers` の削除                           | なし（冗長な処理の削除）                                   | 0.5日    |
-| 3   | `scanReceipt` を Pages Functions へ移行                   | レシート解析の呼び出し先が変わる                           | 1〜2日   |
-| 4   | `replyInvite` をクライアント + Firestore ルールに置き換え | 招待の承認処理が変わる（未実装の「拒否」も動くようになる） | 1〜2日   |
-| 5   | Functions 基盤の撤去と Spark プラン化                     | なし                                                       | 0.5〜1日 |
+| #   | ステップ                                                    | ユーザー影響                                               | 目安     |
+| --- | ----------------------------------------------------------- | ---------------------------------------------------------- | -------- |
+| 0   | 家計簿データの抽出スクリプトを作り、BigQuery と突き合わせる | なし                                                       | 0.5〜1日 |
+| 1   | BigQuery 拡張機能・`testQuery` の削除                       | なし                                                       | 0.5日    |
+| 2   | `createGroupMemberUsers` の削除                             | なし（冗長な処理の削除）                                   | 0.5日    |
+| 3   | `scanReceipt` を Pages Functions へ移行                     | レシート解析の呼び出し先が変わる                           | 1〜2日   |
+| 4   | `replyInvite` をクライアント + Firestore ルールに置き換え   | 招待の承認処理が変わる（未実装の「拒否」も動くようになる） | 1〜2日   |
+| 5   | Functions 基盤の撤去と Spark プラン化                       | なし                                                       | 0.5〜1日 |
 
+**ステップ0は必ずステップ1より前に終える**（BigQuery を消す前に、代わりの抽出手段で同じ集計結果が出ることを確認する）。
 ステップ1と2は同じ PR にまとめてよい。ステップ3と4は互いに独立しているため順番を入れ替えてもよい。
 **ステップ5は1〜4がすべて本番で安定してから**行う。
 
 ---
 
+### ステップ0: 家計簿データの抽出の仕組みを作る（BigQuery の代替）
+
+これまでは Firestore → BigQuery にエクスポートし、そこからスプレッドシートへ記録を書き出していた。
+BigQuery を削除する代わりに、Firestore から直接取り出せるようにする。
+
+#### 要件
+
+- 後から**一括で**抽出できればよい（リアルタイム同期は不要）
+- **カテゴリー × 月**の単位で集計できること
+- 結果を Google スプレッドシートに記録できること
+- 無料（Spark プラン）で動くこと
+
+#### 方式の比較
+
+| 案                                                                 | 内容                                                                                            | 評価                                                                                                    |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| **A. ローカルで動かす抽出スクリプト**（推奨）                      | `firebase-admin` で全グループの明細を読み、明細と集計の CSV を出力 → スプレッドシートに取り込む | インフラ不要・無料。実装が最も小さい。将来 Firestore を D1 に移しても読み出し部分を差し替えるだけで済む |
+| B. アプリに CSV ダウンロードボタンを付ける                         | 画面で期間を選び、そのグループの明細を集計して CSV を保存                                       | グループの他のメンバーも使える。画面の実装が要る                                                        |
+| C. Google Apps Script                                              | スプレッドシートのメニューから Firestore REST API を呼び、シートに直接書き込む                  | 取り込みの手作業が無くなる。OAuth スコープ等の準備が要り、コードがリポジトリの外に置かれやすい          |
+| （不採用）Firestore のマネージドエクスポート → BigQuery に読み込み | —                                                                                               | エクスポートに Blaze プランが必要で、Spark 化の目的と矛盾する                                           |
+
+「後で一括で抽出できれば十分」なので **A** を採用する。他のメンバーも抽出したくなったら B を追加する。
+
+#### 抽出スクリプトの設計
+
+- 置き場所: `scripts/export-books.mjs`。ルートの `package.json` に `export:books` スクリプトを追加
+  - `firebase-admin` はルートの devDependencies に入れる（`firebase-cloud-functions/` はステップ5で削除するため）
+- 認証: 実行者の Google アカウントでのログイン（`gcloud auth application-default login`）を使う。
+  **サービスアカウントの鍵は作らない**。Admin SDK はセキュリティルールを通らないので、プロジェクトの権限があれば全グループを読める
+- 読み取り:
+  - `collectionGroup('books')` で全明細、`groups` で全グループ名を取得
+  - 期間指定は `--from 2024-01 --to 2026-12` のように月単位で受け取り、**全件読んでからスクリプト側で絞り込む**
+    （`collectionGroup` で `date` の範囲指定をするとコレクショングループ用のインデックスが必要になるため。件数は数千件程度の想定なので、Spark の読み取り無料枠 5万/日に十分収まる）
+- 変換のルール:
+  - **月は日本時間（Asia/Tokyo）で判定する**。`date` は Timestamp（UTC）で保存されているため、UTC のまま月を切ると毎月1日の 0〜9時の明細が前月に入る。既存の依存の `luxon` を使う
+  - カテゴリーは**実際に保存されているフィールド名 `cateory`（typo）**から読む（将来の修正に備えて `cateory ?? category`）。
+    未設定のものは `another_expense` に混ぜず `(未設定)` として出し、気づけるようにする
+  - カテゴリーの表示名は `src/locales/ja.json` の `category` から引く（食費、日用品費 …）
+- 出力（`export/` ディレクトリ。UTF-8 の CSV）:
+
+  | ファイル                  | 列                                                                                                                | 用途                                                       |
+  | ------------------------- | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+  | `books.csv`               | group_id, group_name, book_id, date（yyyy-MM-dd）, month（yyyy-MM）, category, category_label, price, payer, memo | 明細。スプレッドシートのピボットテーブルで自由に集計できる |
+  | `monthly_by_category.csv` | group_id, group_name, month, category, category_label, count, total_price                                         | カテゴリー × 月の集計（縦持ち）                            |
+  | `monthly_pivot.csv`       | group_name, month, 食費, 日用品費, …, その他, 合計                                                                | 月を行、カテゴリーを列にした表（そのまま貼れる形）         |
+
+- スプレッドシートへの取り込み: `ファイル → インポート → アップロード` で CSV を選び、`現在のシートを置換する`
+- （任意・後回し）Sheets API で直接書き込む `--sheet-id` オプション。
+  ログイン時に `--scopes=https://www.googleapis.com/auth/spreadsheets,https://www.googleapis.com/auth/cloud-platform` を付ければ同じ認証で書ける
+
+> **注意: このリポジトリは public**。出力ファイルは家計の情報（メモ欄も含む）なので、
+> `export/` を `.gitignore` に追加し、**絶対にコミットしない**。
+
+#### BigQuery との突き合わせ（ステップ1の前に必ず行う）
+
+1. **BigQuery から最後のバックアップを取る**。明細の最新状態のビューを CSV でエクスポートし、
+   リポジトリの外（ローカルや Google ドライブ）に保存しておく
+2. BigQuery 側で同じ集計を出す（ビュー名は BigQuery コンソールで実際の名前を確認すること）
+
+   ```sql
+   SELECT
+     group_id,
+     FORMAT_TIMESTAMP('%Y-%m', date, 'Asia/Tokyo') AS month,
+     cateory AS category,
+     COUNT(*) AS count,
+     SUM(price) AS total_price
+   FROM `fir-cloud-functions-trial.firestore_export.group_books_schema_group_books_latest`
+   GROUP BY group_id, month, category
+   ORDER BY group_id, month, category
+   ```
+
+3. スクリプトの `monthly_by_category.csv` と件数・金額を比較する。ずれる場合は月の判定のタイムゾーンや、削除済み明細の扱いを確認する
+4. 既存のスプレッドシートが BigQuery に**接続**している（コネクテッドシートや BigQuery 連携の関数）場合、
+   データセットを消すと更新できなくなりエラー表示になる。ステップ1の前に、該当シートを「値のみ貼り付け」で固定しておく
+5. 一致したらステップ1へ進む
+
 ### ステップ1: BigQuery 拡張機能・`testQuery` の削除
 
-BigQuery を使っているのは検証用の `testQuery` だけで、アプリの機能はどこも依存していない。
+アプリの機能で BigQuery に依存しているところは無い（コードからの参照は検証用の `testQuery` だけ）。
+スプレッドシートへの書き出しはステップ0の抽出スクリプトに置き換え済みであることが前提。
 
 作業:
 
@@ -306,6 +385,8 @@ allow create: if isSignedIn()
 | Gemini 無料枠の回数上限に当たる                | 429 を画面で分かるようにする。利用頻度が上がったら有料枠を再検討                                                                           |
 | ID トークン / App Check トークンの検証漏れ     | `iss` / `aud` / `exp` / 署名をすべて検証。ローカル用のスキップ分岐は「環境変数が無ければ検証する」側に倒す。検証処理にユニットテストを書く |
 | `replyInvite` のルール化で認可に穴が開く       | ルールのユニットテストで異常系を網羅してからデプロイ                                                                                       |
+| 抽出した家計データの流出                       | 出力先 `export/` を `.gitignore` に入れる。public リポジトリにコミットしない                                                               |
+| 抽出の集計が BigQuery 時代とずれる             | 月の判定を日本時間で行う。BigQuery を消す前に同じ集計結果になることを確認する（ステップ0）                                                 |
 | Spark の Firestore 無料枠超過で停止            | 利用状況を Firebase コンソールで定期確認                                                                                                   |
 | Cloudflare 側の無料枠・仕様変更                | 着手時に再確認                                                                                                                             |
 
@@ -320,4 +401,5 @@ Firestore 自体に問題が出たときのための参考。今回の方針（A
 - スキーマ案: `users` / `groups` / `group_members`（`member_users` を正規化）/ `books`（`cateory` の typo を `category` に修正）/ `invites` / `invite_histories`
 - データ移行は書き込み停止 → `firebase-admin` で NDJSON に出力 → SQL に変換 → `wrangler d1 execute --remote` → 件数・金額合計の照合 → 切替
 - D1 は対話的トランザクションが無く `batch()` 単位になるため、「グループ作成は5件まで」などは1文の条件付き `INSERT` で表現する
+- 抽出スクリプト（ステップ0）は読み出し元を D1 に差し替える。D1 は SQL なので、カテゴリー × 月の集計は `GROUP BY` だけで出せる
 - 準備として、`src/views/*.vue` に直書きされた Firestore 呼び出しを `src/service/` に集めておくと、将来の差し替えが楽になる（Firestore のままでも単独で実施できるリファクタリング）

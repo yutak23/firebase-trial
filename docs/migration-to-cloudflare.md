@@ -252,6 +252,10 @@ BigQuery を削除する代わりに、Firestore から直接取り出し、同�
 
 確認: エミュレータで新規ユーザー登録 → グループ作成を行い、`groups/{id}/member_users/{md5(email)}` が作られ、ホーム画面にグループが表示されること。
 
+**実装状況**: 関数の削除を実装済み。作成者が同じトランザクションで自分をメンバーに追加できることは、
+ルールのテスト（`tests/rules/invites.test.mjs` の「グループ作成（既存のフロー）」）で確認している。
+main へのマージ時に CI のデプロイ（`--force`）で関数が削除される。
+
 ### ステップ3: `scanReceipt` を Pages Functions へ移行
 
 Firestore を触らず、Gemini を呼ぶだけの関数なので、最初に Cloudflare へ移す対象として最も影響が小さい。
@@ -386,10 +390,26 @@ allow create: if isSignedIn()
   新方式では拒否も実装し、画面からは `groupId` を渡すようにする
 - 承認時のトランザクション失敗が握りつぶされて成功扱いで返っていた問題も、batch のエラーがそのまま画面に返るので解消する
 
+#### 実装状況
+
+実装済み（`replyInvite` 関数の削除を除く）。
+
+- 書き込み: `src/service/invite-reply.js`（`commitInviteReply`）。画面からは `src/service/invite-service.js` 経由で呼ぶ。
+  Firestore 上の招待・ユーザー情報を読み直してから書き込む
+- ルール: `firestore.rules` の `member_users` / `invites` / `invite_histories`
+- テスト: `tests/rules/invites.test.mjs`（`yarn test:rules`。CI でも実行）。
+  正常系（承認・拒否・`created_at` の無い古い招待）と、上記の不正な書き込みが拒否されることを確認している。
+  ルールの条件を外すとテストが失敗することも確認済み
+- 計画からの差分: ルールで履歴 ID を求められるよう、**招待の作成時に `created_at`（整数）を必須にした**。
+  今の画面は `created_at` を付けて作成しているので影響は無い
+
 #### 切り替えと切り戻し
 
-ルールのデプロイ → フロントのリリース → 問題が無ければ Cloud Functions の `replyInvite` を削除、の順で行う。
-ルールは追加のみ（既存の許可条件は変えない）なので、旧フロント（`replyInvite` 経由）とも共存できる。
+**ルールのデプロイ → フロントのリリース**（PR のマージ。Pages が自動でデプロイする）→ 問題が無ければ Cloud Functions の `replyInvite` を削除、の順で行う。
+ルールの CI デプロイはまだ無い（ステップ5で追加）ため、ルールは手動で `npx firebase deploy --only firestore:rules` する。
+
+ルールの変更は、招待作成時の `created_at` 必須化を除いて許可を増やす方向だけなので、旧フロント（`replyInvite` 経由）とも共存できる。
+切り戻すときはフロントを戻せばよく、ルールはそのままでよい。
 
 ### ステップ5: Functions 基盤の撤去と Spark プラン化
 

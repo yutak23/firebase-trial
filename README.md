@@ -156,6 +156,23 @@ npx firebase emulators:exec --only firestore --project demo-export \
 yarn test:scripts   # 変換処理の単体テスト
 ```
 
+## Firestore セキュリティルール
+
+招待への返答（承認・拒否）は、Cloud Functions を使わずにブラウザから 1 回の batch で書き込み、
+その正しさを `firestore.rules` で検証している（`src/service/invite-reply.js`）。
+ルールが認可の要になるため、変更したら必ずテストを実行すること。
+
+```bash
+yarn test:rules   # Firestore エミュレータ上でルールのテストを実行（Java 21 が必要。CI でも実行）
+```
+
+ルールは CI ではデプロイしていないため、手動でデプロイする。
+フロントがルールの変更に依存する場合は、**ルールを先にデプロイしてから** PR をマージする（Pages はマージ時に自動でデプロイされるため）。
+
+```bash
+npx firebase deploy --only firestore:rules
+```
+
 ## CI からの Cloud Functions デプロイ
 
 `.github/workflows/deploy.yaml` が main への push と手動実行(`workflow_dispatch`)で

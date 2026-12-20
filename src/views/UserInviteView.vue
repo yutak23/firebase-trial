@@ -2,10 +2,9 @@
 import { strict as assert } from 'node:assert';
 import { ref, reactive, computed } from 'vue';
 import { getAuth } from 'firebase/auth';
-import { httpsCallable } from 'firebase/functions';
 
-import { functions } from '@/firebase';
 import { fetchMyInvites } from '@/service/group-service';
+import { replyInvite as replyInviteService } from '@/service/invite-service';
 
 const auth = getAuth();
 
@@ -50,7 +49,10 @@ const fetchInvites = async () => {
 const confirmDialog = ref(false);
 const replyData = reactive({ groupId: null, inviteId: null, type: null });
 const isAccept = computed(() => replyData.type === 'accept');
+const replying = ref(false);
+const replyError = ref(null);
 const openConfirmDialog = (options = {}) => {
+	assert.ok(options.groupId, 'groupId must be required');
 	assert.ok(options.inviteId, 'inviteId must be required');
 	assert.ok(options.type, 'type must be required');
 	const { groupId, inviteId, type } = options;
@@ -59,15 +61,30 @@ const openConfirmDialog = (options = {}) => {
 	replyData.inviteId = inviteId;
 	replyData.type = type;
 
+	replyError.value = null;
 	confirmDialog.value = true;
 };
 const closeConfirmDialog = () => {
 	confirmDialog.value = false;
 };
 
-const replyInviteFunc = httpsCallable(functions, 'replyInvite');
 const replyInvite = async () => {
-	await replyInviteFunc(replyData);
+	replying.value = true;
+	replyError.value = null;
+	try {
+		await replyInviteService({
+			groupId: replyData.groupId,
+			type: replyData.type
+		});
+	} catch (e) {
+		// 以前はエラーを握りつぶして成功扱いにしていたため、失敗したことが分かるようにする
+		console.error('failed to reply to the invite.', e);
+		replyError.value = e?.code ? `${e.code}: ${e.message}` : String(e);
+		return;
+	} finally {
+		replying.value = false;
+	}
+
 	await fetchInvites();
 	closeConfirmDialog();
 };
@@ -120,7 +137,13 @@ const replyInvite = async () => {
 				</v-icon>
 				<v-icon
 					class="ml-4"
-					@click="openConfirmDialog({ inviteId: item.value, type: 'reject' })"
+					@click="
+						openConfirmDialog({
+							groupId: item.raw.groupId,
+							inviteId: item.value,
+							type: 'reject'
+						})
+					"
 				>
 					mdi-cancel
 				</v-icon>
@@ -137,11 +160,23 @@ const replyInvite = async () => {
 				<v-card-title>
 					{{ $t(`accounts.invites.confirm_dialog.title.${replyData.type}`) }}
 				</v-card-title>
+				<v-card-text v-if="replyError">
+					<v-alert type="error" variant="tonal" density="compact">
+						招待への返答に失敗しました。
+						<div class="text-caption">{{ replyError }}</div>
+					</v-alert>
+				</v-card-text>
 				<v-card-actions>
 					<v-spacer></v-spacer>
-					<v-btn @click="confirmDialog = false"> キャンセル </v-btn>
+					<v-btn :disabled="replying" @click="confirmDialog = false">
+						キャンセル
+					</v-btn>
 
-					<v-btn :color="isAccept ? 'success' : 'error'" @click="replyInvite">
+					<v-btn
+						:color="isAccept ? 'success' : 'error'"
+						:loading="replying"
+						@click="replyInvite"
+					>
 						{{ $t(`accounts.invites.confirm_dialog.${replyData.type}`) }}
 						<v-icon v-if="isAccept" end>
 							mdi-arrow-left-bold-circle-outline

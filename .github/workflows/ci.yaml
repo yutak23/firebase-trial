@@ -31,5 +31,20 @@ jobs:
       - name: run script tests
         run: yarn test:scripts
 
+      # Firestore エミュレータの実行に Java が必要
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      # エミュレータの jar を毎回ダウンロードしないようにキャッシュする
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ hashFiles('yarn.lock') }}
+
+      - name: run firestore rules tests
+        run: yarn test:rules
+
       - name: build
         run: yarn build

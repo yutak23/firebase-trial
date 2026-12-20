@@ -392,7 +392,7 @@ allow create: if isSignedIn()
 
 #### 実装状況
 
-実装済み（`replyInvite` 関数の削除を除く）。
+実装済み。`replyInvite` 関数も削除した（本番での承認・拒否の動作確認は、招待の予定が無いため省略した。問題が出たら関数を戻すのではなく、ルール・画面側を直す）。
 
 - 書き込み: `src/service/invite-reply.js`（`commitInviteReply`）。画面からは `src/service/invite-service.js` 経由で呼ぶ。
   Firestore 上の招待・ユーザー情報を読み直してから書き込む

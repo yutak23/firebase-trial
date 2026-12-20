@@ -1,316 +1,323 @@
 # Firebase → Cloudflare 移行計画
 
 Firebase の一部機能が将来使えなくなる・有料前提になるリスクに備え、
-Cloudflare の無料枠を中心とした構成へ段階的に移行するための計画。
+**Cloud Functions まわりを中心に、影響の小さいところから順に** Cloudflare（無料枠）へ移す計画。
 
 > 本書に記載した無料枠の数値・サービス仕様は計画時点の参考値。
-> 各フェーズの着手時に Cloudflare / Google の公式ドキュメントで必ず再確認すること。
+> 各ステップの着手時に Cloudflare / Google の公式ドキュメントで必ず再確認すること。
+
+---
+
+## 0. 方針（決定事項）
+
+| 論点              | 決定                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| 認証              | **Firebase Authentication を残す**。Firestore・App Check も当面残す                                                       |
+| 移行の進め方      | Cloud Functions の部分から、**影響の小さいところから1ステップずつ**。各ステップは単独でリリース・切り戻しできる単位にする |
+| BigQuery での分析 | **不要**。拡張機能と BigQuery は削除する                                                                                  |
+| 移行時の停止      | 許容する（ただし本計画ではデータ移行が発生しないため、基本的に停止は不要）                                                |
+| Gemini            | **無料枠を使う**（入力データが品質改善に使われる規約を了承済み）                                                          |
+
+**ゴール**: Blaze（従量課金）プランが必要な機能をすべて無くし、Firebase プロジェクトを無料の **Spark プラン**に戻す。
+残る Firebase 機能（Auth / Firestore / App Check）はすべて Spark で使える。
 
 ---
 
 ## 1. 現状の棚卸し
 
-リポジトリ内で実際に使っている Firebase / GCP の機能と、その利用箇所。
+| 機能                                                 | 用途                                                               | 主な利用箇所                                             | 本計画での扱い                                   |
+| ---------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------- | ------------------------------------------------ |
+| Firebase Authentication                              | Google ログイン（FirebaseUI + compat API）                         | `src/views/WelcomeView.vue`, `src/firebase/auth.js`      | 残す                                             |
+| Cloud Firestore + ルール                             | 全データ保存と認可                                                 | `src/service/*.js`, `src/views/*.vue`, `firestore.rules` | 残す（ルールは一部追加）                         |
+| App Check（reCAPTCHA v3）                            | 関数の呼び出し元検証                                               | `src/firebase/index.js`                                  | 残す（トークンを Cloudflare 側で検証）           |
+| Cloud Functions `createGroupMemberUsers`             | グループ作成時に作成者を `member_users` に追加（Firestore トリガ） | `firebase-cloud-functions/index.js`                      | **削除**（ステップ2）                            |
+| Cloud Functions `scanReceipt`                        | レシート解析（Gemini 呼び出し）                                    | 同上, `src/service/receipt-service.js`                   | **Cloudflare へ移行**（ステップ3）               |
+| Cloud Functions `replyInvite`                        | 招待の承認（トランザクション）                                     | 同上, `src/views/UserInviteView.vue`                     | **クライアント + ルールへ置き換え**（ステップ4） |
+| Cloud Functions `testQuery`                          | BigQuery の検証用                                                  | 同上                                                     | **削除**（ステップ1）                            |
+| Secret Manager                                       | `GEMINI_API_KEY`                                                   | `scanReceipt`                                            | **削除**（Cloudflare の Secret へ）              |
+| Extensions `firestore-bigquery-export` ×5 + BigQuery | Firestore → BigQuery エクスポート                                  | `extensions/*.env`, `firebase.json`                      | **削除**（ステップ1）                            |
+| Google Analytics for Firebase                        | `getAnalytics()` の呼び出しのみ                                    | `src/firebase/index.js`                                  | 残す（任意で削除。Spark でも使える）             |
+| GitHub Actions + Workload Identity                   | functions のデプロイ                                               | `.github/workflows/deploy.yaml`                          | ルールのデプロイ用に縮小（ステップ5）            |
+| Hosting / アクセス制限                               | —                                                                  | —                                                        | 移行済み（Cloudflare Pages / Access）            |
 
-| 機能                                | 用途                                                                                                               | 主な利用箇所                                            |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
-| Firebase Authentication             | Google ログイン（FirebaseUI + compat API）、ログイン状態監視                                                       | `src/views/WelcomeView.vue`, `src/firebase/auth.js`     |
-| Cloud Firestore                     | 全データ保存（下記6コレクション）。トランザクション、バッチ、コレクショングループクエリ                            | `src/service/*.js`, `src/views/*.vue`                   |
-| Firestore セキュリティルール        | 認可の本体（グループメンバー判定、グループ作成数上限5、キー検証など）                                              | `firestore.rules`                                       |
-| Cloud Functions（1st gen / v1 API） | `createGroupMemberUsers`（Firestore トリガ）、`replyInvite`・`scanReceipt`（callable）、`testQuery`（検証用 HTTP） | `firebase-cloud-functions/index.js`                     |
-| Secret Manager                      | `GEMINI_API_KEY`                                                                                                   | `scanReceipt`                                           |
-| App Check（reCAPTCHA v3）           | callable 関数の呼び出し元検証                                                                                      | `src/firebase/index.js`, `replyInvite`, `scanReceipt`   |
-| Firebase Extensions                 | `firestore-bigquery-export` ×5（groups / books / invites / invite_histories / member_users）                       | `extensions/*.env`, `firebase.json`                     |
-| BigQuery                            | 上記エクスポート先。`testQuery` で参照                                                                             | `firebase-cloud-functions/index.js`, `gen-schema-view/` |
-| Google Analytics for Firebase       | `getAnalytics()` を呼んでいるのみ（イベント送信なし）                                                              | `src/firebase/index.js`                                 |
-| Emulator Suite                      | ローカル開発（auth / functions / firestore）                                                                       | `firebase.json`, `package.json` の `start`              |
-| GitHub Actions + Workload Identity  | functions のデプロイ                                                                                               | `.github/workflows/deploy.yaml`                         |
-| Hosting                             | **移行済み**（Cloudflare Pages）。`firebase.json` に設定だけ残っている                                             | `firebase.json`                                         |
-| アクセス制限                        | **移行済み**（Cloudflare Access）                                                                                  | README                                                  |
-
-### Firestore のデータ構造
-
-```
-users/{uid}                                  … プロフィール、owner_group_count
-groups/{groupId}                             … name, created_by
-  ├ member_users/{md5(email)}                … メンバー（users のコピー + group_id）
-  ├ books/{bookId}                           … 家計簿明細 date, price, cateory, payer, memo
-  ├ invites/{md5(email)}                     … 招待中
-  └ invite_histories/{autoId}                … 招待の履歴（accept/reject）
-```
-
-## 2. なぜ移行するか（リスク）
-
-| リスク                                                                              | 影響                                                               |
-| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| Cloud Functions・Secret Manager・Extensions は Blaze（従量課金）プランが前提        | 「無料で使う」前提が崩れる。請求先アカウントの維持が必要           |
-| `firebase-functions/v1`（1st gen）はレガシー扱い。2nd gen は Cloud Run ベースで別物 | いずれ書き換えが必要になる可能性。どうせ書き換えるなら移行先で書く |
-| FirebaseUI Web と `firebase/compat` はメンテナンスが停滞気味                        | SDK のメジャー更新で動かなくなる可能性                             |
-| Extensions はバージョン固定（0.1.56）で CI 対象外                                   | 更新・再構成が手動作業として残り続ける                             |
-| 認可ロジックが Firestore ルールに閉じている                                         | Firestore 以外に移すときに全面書き換えが必要（＝ロックインの主因） |
-
-逆に、**Gemini のモデル入れ替わり（404 問題）は Firebase 固有ではない**ため、移行しても残る。
-後述の AI Gateway で緩和する。
-
-## 3. 移行先アーキテクチャ
+## 2. 移行後の構成
 
 ```mermaid
 flowchart LR
   Browser[ブラウザ<br/>Vue 3 + Vuetify]
   subgraph Cloudflare
+    Access[Access]
     Pages[Pages<br/>静的配信]
-    Access[Access<br/>アクセス制限]
-    Worker[Workers<br/>API: Hono]
-    D1[(D1<br/>SQLite)]
-    Turnstile[Turnstile]
-    RL[Rate Limiting]
-    AIGW[AI Gateway]
+    PF[Pages Functions<br/>/api/*]
+    AIGW[AI Gateway<br/>任意]
   end
-  Gemini[Gemini API]
-  IdP[認証基盤<br/>※5.2で選択]
+  subgraph Firebase["Firebase（Spark プラン）"]
+    Auth[Authentication]
+    FS[(Firestore)]
+    AC[App Check]
+  end
+  Gemini[Gemini API<br/>無料枠]
 
   Browser --> Access --> Pages
-  Browser -- "fetch /api/*<br/>ID トークン + Turnstile" --> Worker
-  Worker --> D1
-  Worker --> RL
-  Worker --> Turnstile
-  Worker --> AIGW --> Gemini
-  Browser <--> IdP
-  Worker -. トークン検証 .-> IdP
+  Access --> PF
+  Browser <--> Auth
+  Browser <--> FS
+  Browser <--> AC
+  Browser -- "POST /api/receipts/scan<br/>ID トークン + App Check トークン" --> PF
+  PF -. JWKS で検証 .-> Auth
+  PF -. JWKS で検証 .-> AC
+  PF --> AIGW --> Gemini
 ```
 
-### 置き換え対応表
+### API の置き場所: Pages Functions
 
-| Firebase / GCP                      | 移行先                                                           | 無料枠の目安（要再確認）                                |
-| ----------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------- |
-| Hosting                             | Cloudflare Pages（移行済み）                                     | —                                                       |
-| Firestore                           | **Cloudflare D1**                                                | 読み取り 500万行/日、書き込み 10万行/日、ストレージ 5GB |
-| セキュリティルール                  | Workers の API 内の認可処理（ミドルウェア）                      | —                                                       |
-| Cloud Functions（callable/trigger） | **Cloudflare Workers**（Hono で REST API）                       | 10万リクエスト/日、CPU 10ms/リクエスト                  |
-| Firestore トリガ                    | API 内で同一トランザクション（D1 `batch()`）にまとめる           | —                                                       |
-| Secret Manager                      | Workers Secrets（`wrangler secret put`）                         | 無料                                                    |
-| App Check（reCAPTCHA v3）           | **Turnstile** + Workers Rate Limiting                            | Turnstile は無料                                        |
-| Authentication                      | 5.2 参照（段階的に）                                             | —                                                       |
-| Extensions → BigQuery               | 廃止（D1 自体が SQL で集計可能）。必要なら Cron で R2 へ書き出し | R2 10GB 無料                                            |
-| Analytics                           | Cloudflare Web Analytics                                         | 無料                                                    |
-| Emulator Suite                      | `wrangler dev`（ローカル D1 / Miniflare）                        | —                                                       |
-| GitHub Actions + WIF                | `cloudflare/wrangler-action` + API トークン                      | —                                                       |
+Cloud Functions の代わりは、**既存の Cloudflare Pages プロジェクトの Pages Functions**（リポジトリ直下の `functions/` ディレクトリ）に置く。
 
-## 4. 移行後の DB スキーマ案（D1）
+- **同一オリジン**になるため、README にある CORS 対応・`allUsers` 付与の手順が不要になる
+- Cloudflare Access の保護がそのまま `/api/*` にもかかる（別ドメインの Worker だと Access の設定が別途必要）
+- Pages の Git 連携ビルドで `functions/` も自動でデプロイされるので、デプロイの仕組みを新設しなくてよい
+- 実体は Workers なので、無料枠（10万リクエスト/日、CPU 10ms/リクエスト）も Workers と共通。静的ファイルの配信はカウントされない
+- 将来 Rate Limiting など Pages Functions で使えない機能が必要になったら、同一ドメインのルートに Workers を切り出す
 
-Firestore のサブコレクションを外部キー付きテーブルに展開する。
-ID は既存の値（Firestore のドキュメント ID、`md5(email)`）をそのまま使い、データ移行を単純にする。
+---
 
-```sql
-CREATE TABLE users (
-  id               TEXT PRIMARY KEY,        -- 認証基盤の uid
-  email            TEXT NOT NULL UNIQUE,
-  first_name       TEXT NOT NULL,
-  last_name        TEXT NOT NULL,
-  logo_uri         TEXT,
-  owner_group_count INTEGER NOT NULL DEFAULT 0,
-  created_at       INTEGER NOT NULL DEFAULT (unixepoch())
-);
+## 3. ステップ計画（影響の小さい順）
 
-CREATE TABLE groups (
-  id          TEXT PRIMARY KEY,             -- 既存の Firestore ドキュメント ID を流用
-  name        TEXT NOT NULL,
-  created_by  TEXT NOT NULL REFERENCES users(id),
-  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
-);
+| #   | ステップ                                                  | ユーザー影響                                               | 目安     |
+| --- | --------------------------------------------------------- | ---------------------------------------------------------- | -------- |
+| 1   | BigQuery 拡張機能・`testQuery` の削除                     | なし                                                       | 0.5日    |
+| 2   | `createGroupMemberUsers` の削除                           | なし（冗長な処理の削除）                                   | 0.5日    |
+| 3   | `scanReceipt` を Pages Functions へ移行                   | レシート解析の呼び出し先が変わる                           | 1〜2日   |
+| 4   | `replyInvite` をクライアント + Firestore ルールに置き換え | 招待の承認処理が変わる（未実装の「拒否」も動くようになる） | 1〜2日   |
+| 5   | Functions 基盤の撤去と Spark プラン化                     | なし                                                       | 0.5〜1日 |
 
--- member_users は users のコピーを持たず、参照だけにする（正規化）
-CREATE TABLE group_members (
-  group_id   TEXT NOT NULL REFERENCES groups(id),
-  user_id    TEXT NOT NULL REFERENCES users(id),
-  joined_at  INTEGER NOT NULL DEFAULT (unixepoch()),
-  PRIMARY KEY (group_id, user_id)
-);
-CREATE INDEX idx_group_members_user ON group_members(user_id);
+ステップ1と2は同じ PR にまとめてよい。ステップ3と4は互いに独立しているため順番を入れ替えてもよい。
+**ステップ5は1〜4がすべて本番で安定してから**行う。
 
-CREATE TABLE books (
-  id        TEXT PRIMARY KEY,
-  group_id  TEXT NOT NULL REFERENCES groups(id),
-  date      TEXT NOT NULL,                  -- ISO 8601（タイムゾーン付き）
-  price     INTEGER NOT NULL,
-  category  TEXT NOT NULL,                  -- 既存フィールド名 cateory の typo をここで直す
-  payer     TEXT,
-  memo      TEXT
-);
-CREATE INDEX idx_books_group_date ON books(group_id, date);
+---
 
-CREATE TABLE invites (
-  group_id            TEXT NOT NULL REFERENCES groups(id),
-  invited_user_email  TEXT NOT NULL,
-  inviter_uid         TEXT NOT NULL REFERENCES users(id),
-  created_at          INTEGER NOT NULL,
-  PRIMARY KEY (group_id, invited_user_email)
-);
-CREATE INDEX idx_invites_email ON invites(invited_user_email);
+### ステップ1: BigQuery 拡張機能・`testQuery` の削除
 
-CREATE TABLE invite_histories (
-  id                  TEXT PRIMARY KEY,
-  group_id            TEXT NOT NULL REFERENCES groups(id),
-  invited_user_email  TEXT NOT NULL,
-  inviter_uid         TEXT NOT NULL,
-  status              TEXT NOT NULL CHECK (status IN ('accept','reject')),
-  created_at          INTEGER NOT NULL
-);
+BigQuery を使っているのは検証用の `testQuery` だけで、アプリの機能はどこも依存していない。
+
+作業:
+
+1. 拡張機能を5個アンインストール（拡張機能が作った関数・Cloud Tasks キューも一緒に消える）
+   ```bash
+   for i in firestore-bigquery-export firestore-bigquery-export-8wuk firestore-bigquery-export-bcu4 \
+            firestore-bigquery-export-xeg0 firestore-bigquery-export-xifi; do
+     npx firebase ext:uninstall $i --project fir-cloud-functions-trial
+   done
+   ```
+2. BigQuery のデータセット `firestore_export` を削除（`bq rm -r -d fir-cloud-functions-trial:firestore_export`）
+3. リポジトリから削除
+   - `firebase-cloud-functions/index.js` の `testQuery` と BigQuery クライアント、`@google-cloud/bigquery` 依存
+   - `extensions/`、`firebase.json` の `extensions`、`.firebaserc` の `etags`
+   - `gen-schema-view/`、`package.json` の `gen:schema:view:group_books` スクリプトと `@firebaseextensions/fs-bq-schema-views`
+   - `docker-compose.yaml`（BigQuery エミュレータ用）
+   - `deploy:exclude:hosting` スクリプトの `extensions`
+
+確認: アプリの全画面が今まで通り動く。Cloud Functions の一覧から `ext-firestore-bigquery-export-*` が消えている。
+
+### ステップ2: `createGroupMemberUsers` の削除
+
+グループを作るのは `WelcomeView.vue` の `createGroup` だけで、そこでは**同じトランザクション内で作成者の `member_users` をすでに作成している**。
+トリガ側は「既に存在すれば何もしない」作りになっているため、実質的に毎回スキップされている冗長な処理。
+
+作業:
+
+1. `firebase-cloud-functions/index.js` から `createGroupMemberUsers` を削除してデプロイ
+   （デプロイ時に関数の削除確認が出る。CI の `--force` で削除される）
+2. ルールの `member_users` の `create`（`getAfter(...groups...).data.created_by == request.auth.uid`）がこのフローを許可していることを確認済み。変更不要
+
+確認: エミュレータで新規ユーザー登録 → グループ作成を行い、`groups/{id}/member_users/{md5(email)}` が作られ、ホーム画面にグループが表示されること。
+
+### ステップ3: `scanReceipt` を Pages Functions へ移行
+
+Firestore を触らず、Gemini を呼ぶだけの関数なので、最初に Cloudflare へ移す対象として最も影響が小さい。
+
+#### 構成
+
+```
+functions/
+  api/
+    receipts/
+      scan.js          … POST /api/receipts/scan
+  _lib/
+    verify-firebase.js … ID トークン / App Check トークンの検証
+    receipt.js         … RECEIPT_MODELS・プロンプト・sanitizeReceipt（index.js から移植）
 ```
 
-- 招待に保存していた `group_name` / `inviter_first_name` などの非正規化コピーは JOIN で取れるため持たない
-- `member_users` のドキュメント ID が `md5(email)` だったのは Firestore ルールで照合するため。
-  SQL では `user_id` で直接引けるので不要になる
+#### リクエストの検証（App Check と認証は Firebase のまま使う）
 
-## 5. 主要な設計判断
+クライアントはすでに Firebase Auth と App Check を使っているため、**それぞれのトークンをヘッダーで送り、Pages Functions 側で公開鍵（JWKS）を使って検証する**。
+Turnstile への置き換えは不要で、画面側の変更が最小になる。検証には `jose` を使う。
 
-### 5.1 API 層を置く（クライアント直結をやめる）
+| トークン           | ヘッダー                        | JWKS                                                                                        | 検証する claim                                                                                                               |
+| ------------------ | ------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| ID トークン        | `Authorization: Bearer <token>` | `https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com` | `iss = https://securetoken.google.com/fir-cloud-functions-trial`、`aud = fir-cloud-functions-trial`、`exp`、`sub` が空でない |
+| App Check トークン | `X-Firebase-AppCheck: <token>`  | `https://firebaseappcheck.googleapis.com/v1/jwks`                                           | `iss = https://firebaseappcheck.googleapis.com/830437244276`、`aud` に `projects/830437244276` を含む、`exp`                 |
 
-Firestore はブラウザから直接読み書きし、ルールで守る方式だった。
-D1 はブラウザから直接触れないため、**Workers 上に REST API を作り、認可は API で行う**。
-フレームワークは Workers と相性が良く型付きクライアントも作れる Hono を想定。
+- 取得は `getIdToken(auth.currentUser)` と `getToken(appCheck)`（`firebase/app-check`）
+- ローカル開発（Auth エミュレータ）の ID トークンは署名なしのため、`ENVIRONMENT=local` のときだけ署名検証をスキップする。
+  **本番でこの分岐に入らないよう、環境変数が無い場合は検証する側に倒す**
+- App Check は現状と同じくローカルでは検証しない
 
-| エンドポイント案                            | 置き換え元                                                                             |
-| ------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `GET /api/me` / `PUT /api/me`               | `users/{uid}` の get/set（WelcomeView, user-service）                                  |
-| `GET /api/groups` / `POST /api/groups`      | `fetchMyGroups`、WelcomeView のグループ作成トランザクション + `createGroupMemberUsers` |
-| `PATCH /api/groups/:id`                     | GroupSettingsView のグループ名変更                                                     |
-| `GET /api/groups/:id/members`               | `fetchGroupMembers`                                                                    |
-| `GET/POST/PUT/DELETE /api/groups/:id/books` | HomeView の月次一覧・登録・更新・削除                                                  |
-| `GET/POST /api/groups/:id/invites`          | `fetchGroupInvites`、GroupSettingsView の招待バッチ                                    |
-| `GET /api/invites`                          | `fetchMyInvites`（自分宛ての招待）                                                     |
-| `POST /api/invites/:groupId/reply`          | `replyInvite`                                                                          |
-| `POST /api/receipts/scan`                   | `scanReceipt`                                                                          |
+#### Gemini の呼び出し
 
-`firestore.rules` から移植すべき認可ルール（テストケースにもする）:
+- `@google/genai` が Workers ランタイムで動くかをまず確認し、動かなければ REST（`generateContent`）を `fetch` で直接呼ぶ
+- API キーは Pages プロジェクトの `設定 → 変数とシークレット` に `GEMINI_API_KEY`（暗号化）として登録。ローカルは `.dev.vars`（gitignore に追加）
+- `RECEIPT_MODELS` の許可リスト、`sanitizeReceipt`、`redactSecrets`、`toErrorDetail` はそのまま移植する
+- **無料枠**:
+  - 無料枠は請求先アカウントが紐付いていないプロジェクトのキーで使われる。ステップ5で Spark に戻すと、
+    同じプロジェクトで発行したキーなら自動的に無料枠になる（別プロジェクトのキーなら、そちらの課金設定を確認）
+  - 無料枠はモデルごとに1分あたり・1日あたりの回数上限があり、超えると `429 RESOURCE_EXHAUSTED` になる。
+    既存のエラー詳細表示で切り分けられるが、`status: 429` のときは「しばらく待って再試行」の文言を出すとよい
+  - `RECEIPT_MODELS` の各モデルが無料枠のキーで呼べるかを1回ずつ確認する（プレビュー版などは無料枠で使えない場合がある）
+- （任意）**AI Gateway** を経由させると、呼び出しログ・失敗時の調査がしやすくなる。ベース URL を差し替えるだけで導入できる
 
-- グループ配下のリソースはメンバーのみ読み書き可
-- グループ作成は1ユーザー5件まで（`owner_group_count`）、作成者は自動でメンバー
-- 招待は「メンバーが」「未メンバー・未招待のメールに」のみ作成可
-- 招待への応答は被招待者本人のみ
-- `owner_group_count` はクライアントから直接更新させない（API 内でのみ増減）
-- books のキーの許可リスト（→ API のバリデーションに置き換え。zod 等）
+#### CPU 時間（無料枠 10ms）の確認
 
-### 5.2 認証：段階的に移行する
+`fetch` の待ち時間は CPU 時間に数えられないが、画像（`src/utils/image.js` で長辺1600px・JPEG品質0.8に縮小、上限 2MB）の
+リクエストボディの読み込み・JSON 組み立てに CPU を使う。**最初に雛形を作って実測する**（Cloudflare ダッシュボードの CPU 時間の指標で確認）。
 
-認証は影響範囲が広く、ユーザー ID の付け替えも発生するため、最後に回す。
+超える場合の対処（効果の大きい順）:
 
-| 案                                                            | 内容                                                                                   | メリット                                                     | デメリット                                                                                   |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| **A. Firebase Auth を残す**（フェーズ1〜5の前提）             | ログインだけ Firebase。Worker で ID トークンを Google の公開鍵（JWKS）で検証（`jose`） | uid がそのまま使える。Auth だけなら無料の Spark プランで済む | Firebase 依存が1つ残る                                                                       |
-| **B. Better Auth 等を Workers + D1 で動かす**（推奨の最終形） | Google OAuth を自前で持つ。セッションは D1                                             | Firebase から完全に離脱できる                                | 実装・運用が増える。uid が変わるので email で突き合わせが必要                                |
-| C. Cloudflare Access の JWT を認証に使う                      | 既に使っている Access（Google IdP）の `Cf-Access-Jwt-Assertion` を Worker で検証       | 追加実装が最小                                               | 無料枠は 50 ユーザーまで。招待のたびに Access のポリシー調整が要る可能性。ローカル開発が面倒 |
+1. リクエストを JSON でパースせず、base64 を文字列のまま Gemini 用のボディへ埋め込む
+2. クライアントの縮小設定を下げる（例: 長辺1280px）
+3. それでも超えるなら、Workers Paid（月額 $5）を検討
 
-方針: **まず A で移行を完了させ、Firebase プロジェクトを Spark（無料）に戻す。**
-その後、必要になった時点で B（または C）へ移る（フェーズ6）。
-FirebaseUI は案 A のままでも `signInWithPopup` に置き換えて compat 依存を先に外しておく。
+#### クライアント側の変更
 
-### 5.3 App Check → Turnstile + Rate Limiting
+- `src/service/receipt-service.js` を `httpsCallable` から `fetch('/api/receipts/scan')` に差し替え
+- エラー時はレスポンスの `{ code, message, details }` を Error に詰めて投げる。
+  `HomeView.vue` のエラー詳細表示（`code` / `message` / `details` を表示）はそのまま使える
+- ローカル開発: `wrangler pages dev` で Functions を起動し（既定ポート 8788）、`vite.config.js` の `server.proxy` で `/api` をそこへ流す
 
-- 費用がかかる `POST /api/receipts/scan` と、招待系の書き込み API に Turnstile トークンを必須にする
-- Workers Rate Limiting バインディングで uid 単位の呼び出し回数を制限（例: レシート解析 20回/時）
-- Turnstile のサイトキーは Pages のドメインに対して発行（README の reCAPTCHA ドメイン追加手順は不要になる）
-- Workers を Pages と同一オリジン（Pages Functions か、カスタムドメインのルート）に置けば
-  README にある CORS / `allUsers` 付与の手順も不要になる
+#### 切り替えと切り戻し
 
-### 5.4 レシート解析（scanReceipt）を Workers で動かす
+1. Pages Functions をデプロイし、プレビュー環境で解析を確認
+2. フロントを切り替えて本番リリース
+3. 1〜2週間問題が無ければ、Cloud Functions の `scanReceipt` を削除
+4. 問題があればフロントを戻すだけで旧関数に戻せる（削除するまでは旧関数を残しておく）
 
-- Gemini への `fetch` の待ち時間は CPU 時間に数えられないため、無料枠の CPU 10ms 制限に収まる見込み。
-  ただし画像（最大 2MB の base64）の JSON パースが重い可能性があるので **PoC で実測する**
-  - 超える場合: リクエストボディを JSON でパースせずに文字列のまま Gemini 用のボディへ埋め込む、
-    クライアント側の縮小設定（`src/utils/image.js` の `maxEdge` / `quality`）を下げる、等で対処
-- Gemini API は `@google/genai` が Workers で動くか確認し、動かなければ REST を `fetch` で直接呼ぶ
-- **Cloudflare AI Gateway**（無料）を経由させ、ログ・レート制限・失敗時のフォールバック先モデル指定を使う。
-  モデルの 404 問題の切り分けがしやすくなる
-- 予備案: Workers AI の画像対応モデル（無料枠あり）。精度は要比較
-- `RECEIPT_MODELS` の許可リスト、`sanitizeReceipt`、エラー詳細の伏せ字処理はそのまま移植できる
-- 注意: Gemini API の無料枠は入力データが品質改善に使われる規約になっている。
-  レシートは個人情報を含むため、無料枠で使うかは別途判断する（現状と同じ論点）
+### ステップ4: `replyInvite` をクライアント + Firestore ルールに置き換え
 
-### 5.5 BigQuery エクスポートの扱い
+#### 方針の比較
 
-- 現状 `testQuery`（検証用）以外に BigQuery を使っている箇所はない
-- D1 は SQL なので集計は直接できる。**Extensions と BigQuery データセットは廃止**を基本方針とする
-- 分析用途が必要になったら、Cron Trigger で D1 → R2 に Parquet/CSV を定期書き出しする
+`replyInvite` は Firestore のトランザクション（メンバー追加・招待削除・履歴作成）なので、Cloudflare に移すと Firestore を外から操作する必要がある。
 
-### 5.6 ローカル開発
+| 案                                                          | 内容                                                                                         | 評価                                                                                        |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| **A. クライアントの batch 書き込み + ルールで検証**（推奨） | 被招待者がブラウザから3件まとめて書き込み、正しさはルールで保証する                          | サーバー不要。長期の認証情報を Cloudflare に置かなくて済む。Spark で動く                    |
+| B. Pages Functions から Firestore REST API を呼ぶ           | サービスアカウントの秘密鍵を Cloudflare のシークレットに置き、トランザクションを REST で実装 | 長期の秘密鍵を GCP の外に置くことになる（README で WIF を採用した方針と逆行）。実装量も多い |
 
-- `wrangler dev` で Worker + ローカル D1（`.wrangler/` 配下の SQLite）を起動
-- Vite の `server.proxy` で `/api` を Worker に流す
-- マイグレーションは `wrangler d1 migrations create/apply --local`
-- 案 A の間は Auth エミュレータだけ残す（ID トークン検証をエミュレータ用に切り替える）
+既存のグループ作成も「クライアントのトランザクション + ルール」で実装されているので、A がこのリポジトリのやり方とも揃う。
 
-### 5.7 CI/CD
+#### 書き込み内容（承認時）
 
-- `ci.yaml`: 既存の lint / build に加えて、Worker のユニットテスト（`@cloudflare/vitest-pool-workers`）を追加
-- `deploy.yaml`: `cloudflare/wrangler-action` で
-  1. `wrangler d1 migrations apply --remote`
-  2. `wrangler deploy`
-- 認証は Cloudflare API トークン（Workers / D1 編集権限のみ）を GitHub Secrets に置く。
-  Workload Identity 連携と GCP 側のデプロイ用 SA は移行完了後に削除
+1 回の `writeBatch` で次の3件を書く:
 
-## 6. フェーズ計画
+1. `groups/{g}/member_users/{md5(email)}` を作成（`users/{uid}` の内容 + `group_id`）
+2. `groups/{g}/invites/{md5(email)}` を削除
+3. `groups/{g}/invite_histories/{md5(email)}_{created_at}` を作成（招待の内容 + `status: 'accept'`）
 
-| フェーズ                     | 内容                                                                                                               | 完了条件                                                                | 目安   |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- | ------ |
-| 0. PoC                       | Worker（Hono）+ D1 の雛形、Firebase ID トークン検証、Gemini 呼び出しの CPU 時間実測、Turnstile 検証                | 無料枠内で動くことを確認（Go/No-Go 判断）                               | 1〜2日 |
-| 1. データアクセスの集約      | `src/views/*.vue` に直書きされた Firestore 呼び出しを `src/service/` に寄せる（インフラ変更なし）                  | View から `firebase/firestore` の import が消える                       | 1〜2日 |
-| 2. scanReceipt の移行        | `POST /api/receipts/scan` を Worker に実装、Turnstile・Rate Limiting・AI Gateway 導入、フロントを切替              | 本番でレシート解析が Worker 経由で動く。Functions の `scanReceipt` 削除 | 1〜2日 |
-| 3. D1 + API 実装             | スキーマ・マイグレーション、全 API と認可、`firestore.rules` 相当のテスト                                          | 認可テストが全て通る                                                    | 3〜5日 |
-| 4. フロント切替 + データ移行 | service 層の実装を API 呼び出しに差し替え、本番データを移行して切替                                                | 本番が D1 で稼働、Firestore は読み取り専用で保持                        | 2〜3日 |
-| 5. 後片付け                  | Functions / Extensions / BigQuery / Secret Manager / WIF を削除、Blaze → Spark、`firebase.json`・依存・README 整理 | 請求先アカウント不要の状態                                              | 1日    |
-| 6.（任意）認証の移行         | 5.2 の案 B または C へ                                                                                             | Firebase プロジェクトを削除できる                                       | 2〜4日 |
+拒否時は 2 と 3（`status: 'reject'`）だけを書く。
+履歴の ID を自動採番から**決定的な ID**に変えるのは、ルールの `existsAfter()` で「同じ batch で履歴も作られたか」を確認するため。
 
-フェーズ1と2は互いに独立しているので並行してよい。
-フェーズ2が終わった時点で、Gemini まわりは GCP から切り離される。
+#### ルールの追加（案）
 
-## 7. データ移行手順（フェーズ4）
+```
+// member_users: 既存の「グループ作成者」による作成に加えて、招待された本人による作成を許可
+allow create: if isSignedIn() && reqAuthEmailToMd5() == userId && (
+  getAfter(/databases/$(database)/documents/groups/$(groupId)).data.created_by == request.auth.uid
+  || (
+    exists(/databases/$(database)/documents/groups/$(groupId)/invites/$(userId))
+    && !existsAfter(/databases/$(database)/documents/groups/$(groupId)/invites/$(userId))
+    && request.resource.data.id == request.auth.uid
+    && request.resource.data.group_id == groupId
+  )
+);
 
-データ量が小さい前提で、停止時間を取って一括移行する（オンライン移行はしない）。
+// invites: 被招待者本人が、履歴の作成と同時にのみ削除できる
+allow delete: if isSignedIn() && inviteId == reqAuthEmailToMd5()
+  && existsAfter(/databases/$(database)/documents/groups/$(groupId)/invite_histories/$(inviteId + '_' + string(resource.data.created_at)));
 
-1. **事前リハーサル**: 本番データを読み取ってステージング D1 に入れ、件数・金額合計を照合
-2. **書き込み停止**: Firestore ルールを一時的に全書き込み拒否にデプロイ（またはメンテナンス表示）
-3. **エクスポート**: `firebase-admin` を使ったスクリプト（`scripts/migrate/export.mjs`）で全コレクションを NDJSON に出力
-   - マネージドエクスポート（GCS）は Blaze 前提なので使わない
-4. **変換**: NDJSON → SQL（`INSERT` 文）
-   - `Timestamp` → ISO 8601 文字列
-   - `cateory` → `category`
-   - `member_users` → `group_members`（`md5(email)` ではなく uid を使う。`member_users.id` に uid が入っている）
-   - `invites` の非正規化項目を落とす
-5. **インポート**: `wrangler d1 execute <DB> --remote --file=out.sql`
-6. **検証**: テーブルごとの件数、グループごとの `SUM(price)`、各ユーザーの所属グループ数を Firestore と突き合わせ
-7. **切替**: フロントを API 版でデプロイ
-8. **ロールバック手段**: Firestore は読み取り専用のまま数週間保持。
-   フロントを旧版に戻せば即復旧できるようにしておく（切替後に D1 側で発生した書き込みは手動で戻す）
+// invite_histories: 被招待者本人が、招待の削除と同時にのみ作成できる
+allow create: if isSignedIn()
+  && inviteHistoryId == reqAuthEmailToMd5() + '_' + string(get(/databases/$(database)/documents/groups/$(groupId)/invites/$(reqAuthEmailToMd5())).data.created_at)
+  && !existsAfter(/databases/$(database)/documents/groups/$(groupId)/invites/$(reqAuthEmailToMd5()))
+  && request.resource.data.status in ['accept', 'reject']
+  // 承認ならメンバーが追加されていること、拒否なら追加されていないこと
+  && (request.resource.data.status == 'accept') == existsAfter(/databases/$(database)/documents/groups/$(groupId)/member_users/$(reqAuthEmailToMd5()));
+```
 
-## 8. 無料枠に対する見積もり
+- `member_users` の中身（氏名など）が `users/{uid}` と一致することも `get()` で照合する
+- 履歴の各フィールドが招待の内容と一致することも照合する
+- 履歴 ID に使う `created_at` は招待作成時に保存しているが、ルールの `isValidKeys` では必須になっていない。
+  必須項目に加え、`created_at` を持たない古い招待が本番に残っていないかを事前に確認する（残っていれば値を補うか、招待し直してもらう）
+- `exists` / `get` の呼び出し回数上限（batch 全体で 20 回）に収まることを確認する
+- **ルールのテストを追加する**（`@firebase/rules-unit-testing` + Firestore エミュレータ）。
+  承認・拒否の正常系に加え、「他人の招待で参加」「招待を消さずにメンバーだけ追加」「履歴を作らずに招待だけ削除」などが拒否されることを確認する
 
-家族・少人数利用を想定すると、いずれも無料枠に対して十分小さい。
+#### 既存の不具合もあわせて直る
 
-| 項目               | 想定                                          | 無料枠（目安） |
-| ------------------ | --------------------------------------------- | -------------- |
-| Workers リクエスト | 1ユーザー1日100回 × 10人 = 1,000回/日         | 100,000回/日   |
-| D1 読み取り行数    | 月次一覧（〜200行）× 数十回 = 数千〜数万行/日 | 5,000,000行/日 |
-| D1 書き込み行数    | 明細登録 数十件/日                            | 100,000行/日   |
-| D1 ストレージ      | 明細 1件 ≒ 200B × 10万件 = 20MB               | 5GB            |
+- `replyInvite` の拒否（`reject`）は未実装（`TODO`）で、さらに画面側が拒否時に `groupId` を送っていないため `invalid-argument` になっている。
+  新方式では拒否も実装し、画面からは `groupId` を渡すようにする
+- 承認時のトランザクション失敗が握りつぶされて成功扱いで返っていた問題も、batch のエラーがそのまま画面に返るので解消する
 
-注意点: D1 の読み取り行数は「スキャンした行数」で数えるため、インデックスが効かないクエリを書くと急増する。
-`idx_books_group_date` などを必ず張り、`EXPLAIN QUERY PLAN` で確認する。
+#### 切り替えと切り戻し
 
-## 9. リスクと対策
+ルールのデプロイ → フロントのリリース → 問題が無ければ Cloud Functions の `replyInvite` を削除、の順で行う。
+ルールは追加のみ（既存の許可条件は変えない）なので、旧フロント（`replyInvite` 経由）とも共存できる。
 
-| リスク                                                                                             | 対策                                                                                                                     |
-| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Workers 無料枠の CPU 10ms を画像処理で超える                                                       | フェーズ0で実測。超えるなら 5.4 の対策、最終手段は Workers Paid（月額$5）                                                |
-| 認可の移植漏れ（ルールにあった制約が API に無い）                                                  | `firestore.rules` の各 `allow` をテストケースに一対一で起こす                                                            |
-| D1 にリアルタイム購読が無い                                                                        | 現状 `onSnapshot` は未使用なので影響なし。将来必要なら Durable Objects                                                   |
-| D1 のトランザクションは `batch()` 単位で、読み取り→判定→書き込みの対話的トランザクションができない | グループ作成数上限などは `INSERT ... SELECT ... WHERE (SELECT COUNT(*) ...) < 5` のように1文の条件付き書き込みで表現する |
-| 移行中のデータ不整合                                                                               | 書き込み停止 → 一括移行 → 照合 → 切替。Firestore は読み取り専用で保持                                                    |
-| Cloudflare 側の無料枠・仕様変更                                                                    | 着手時に再確認。D1 は SQLite なので他の SQLite/libSQL 系（Turso 等）にも移しやすい                                       |
+### ステップ5: Functions 基盤の撤去と Spark プラン化
 
-## 10. 決めておきたいこと
+ステップ1〜4で Cloud Functions がすべて無くなった後に行う。
 
-1. 認証の最終形: Firebase Auth を残すか（案 A）、完全に離脱するか（案 B / C）
-2. BigQuery での分析は今後も必要か（不要なら Extensions とデータセットを削除）
-3. データ移行時に許容できる停止時間（数十分の書き込み停止で問題ないか）
-4. レシート解析で Gemini の無料枠を使うか（入力データの扱いの規約）
+1. `firebase-cloud-functions/` ディレクトリと `firebase.json` の `functions`、`package.json` の `postinstall` を削除
+2. Secret Manager の `GEMINI_API_KEY` を削除
+3. Artifact Registry の `gcf-artifacts` リポジトリ（関数のコンテナイメージ）を削除
+4. `.github/workflows/deploy.yaml` を **Firestore ルール・インデックスのデプロイ用**に変更
+   - `npx firebase deploy --only firestore:rules,firestore:indexes`（ルールの重要度が上がるため CI でデプロイする）
+   - デプロイ用 SA のロールを `roles/firebaserules.admin`・`roles/datastore.indexAdmin` などに絞り、
+     `cloudfunctions.admin` / `artifactregistry.writer` / `cloudbuild.builds.editor` / `secretmanager.admin` / `iam.serviceAccountUser` を外す
+5. Firebase コンソールで **Blaze → Spark にダウングレード**
+   - Spark の Firestore 無料枠（目安: 読み取り 5万/日、書き込み 2万/日、保存 1GiB）を超えると課金ではなく**停止**になる。少人数利用なら十分だが、超えたら Firestore の利用自体が止まる点は認識しておく
+6. README の「Cloud Functions」「CI からの Cloud Functions デプロイ」「本番リリース時の対応」を新構成に合わせて書き直す
+   （reCAPTCHA のドメイン追加は App Check のため引き続き必要。CORS と `allUsers` の項目は不要になる）
+
+---
+
+## 4. 移行後に残る Firebase 依存と、将来の選択肢
+
+| 残るもの                       | 現時点の判断         | 将来、問題になったら                                                                                  |
+| ------------------------------ | -------------------- | ----------------------------------------------------------------------------------------------------- |
+| Firebase Authentication        | 残す（Spark で無料） | Better Auth 等を Workers + D1 で動かす、または Cloudflare Access の JWT を使う                        |
+| Firestore                      | 残す（Spark で無料） | Cloudflare D1 へ移行（付録 A）                                                                        |
+| App Check                      | 残す                 | Turnstile に置き換え                                                                                  |
+| FirebaseUI / `firebase/compat` | 残す                 | メンテナンス停滞が気になったら `signInWithPopup` に置き換え（Firebase Auth のままで可能。小さな改修） |
+
+## 5. リスクと対策
+
+| リスク                                         | 対策                                                                                                                                       |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Pages Functions の CPU 10ms を画像処理で超える | ステップ3の最初に実測。超えたら 3 章の対処                                                                                                 |
+| Gemini 無料枠の回数上限に当たる                | 429 を画面で分かるようにする。利用頻度が上がったら有料枠を再検討                                                                           |
+| ID トークン / App Check トークンの検証漏れ     | `iss` / `aud` / `exp` / 署名をすべて検証。ローカル用のスキップ分岐は「環境変数が無ければ検証する」側に倒す。検証処理にユニットテストを書く |
+| `replyInvite` のルール化で認可に穴が開く       | ルールのユニットテストで異常系を網羅してからデプロイ                                                                                       |
+| Spark の Firestore 無料枠超過で停止            | 利用状況を Firebase コンソールで定期確認                                                                                                   |
+| Cloudflare 側の無料枠・仕様変更                | 着手時に再確認                                                                                                                             |
+
+---
+
+## 付録 A: Firestore を D1 へ移す場合（現時点では実施しない）
+
+Firestore 自体に問題が出たときのための参考。今回の方針（Auth を残す・影響の小さい順）では実施しない。
+
+- 移行先は Cloudflare D1（SQLite）。無料枠の目安: 読み取り 500万行/日、書き込み 10万行/日、保存 5GB
+- D1 はブラウザから直接触れないため、Pages Functions に REST API を作り、`firestore.rules` の認可を API に移植する
+- スキーマ案: `users` / `groups` / `group_members`（`member_users` を正規化）/ `books`（`cateory` の typo を `category` に修正）/ `invites` / `invite_histories`
+- データ移行は書き込み停止 → `firebase-admin` で NDJSON に出力 → SQL に変換 → `wrangler d1 execute --remote` → 件数・金額合計の照合 → 切替
+- D1 は対話的トランザクションが無く `batch()` 単位になるため、「グループ作成は5件まで」などは1文の条件付き `INSERT` で表現する
+- 準備として、`src/views/*.vue` に直書きされた Firestore 呼び出しを `src/service/` に集めておくと、将来の差し替えが楽になる（Firestore のままでも単独で実施できるリファクタリング）

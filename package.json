@@ -6,7 +6,7 @@
 	"private": true,
 	"type": "module",
 	"engines": {
-		"node": "22"
+		"node": "24"
 	},
 	"devDependencies": {
 		"@commitlint/cli": "^21.2.1",
@@ -29,6 +29,7 @@
 		"eslint-plugin-vue": "^9.33.0",
 		"eslint-plugin-vuetify": "^2.5.2",
 		"firebase": "^12.17.1",
+		"firebase-admin": "^14.2.0",
 		"firebase-tools": "^15.26.0",
 		"firebaseui": "^6.1.0",
 		"license-checker": "^25.0.1",
@@ -61,6 +62,8 @@
 		"firebase:host:preview:delete": "firebase hosting:channel:delete test_preview",
 		"firebase:host:disable": "firebase hosting:disable",
 		"gen:schema:view:group_books": "npx @firebaseextensions/fs-bq-schema-views --non-interactive --project=fir-cloud-functions-trial --dataset=firestore_export --table-name-prefix=group_books --schema-files=./gen-schema-view/group_books.json",
+		"export:books": "node scripts/export-books/index.mjs",
+		"test:scripts": "node --test 'scripts/**/*.test.mjs'",
 		"pull:indexes": "firebase firestore:indexes > firestore.indexes.json",
 		"deploy": "firebase deploy",
 		"deploy:exclude:hosting": "firebase deploy --only functions,firestore,extensions",
@@ -68,7 +71,7 @@
 		"style": "prettier --ignore-unknown --write .",
 		"ncu": "npm-check-updates",
 		"prepare": "npx simple-git-hooks",
-		"postinstall": "cd firebase-cloud-functions && yarn install"
+		"postinstall": "cd firebase-cloud-functions && yarn install --ignore-engines"
 	},
 	"lint-staged": {
 		"*": "npx prettier --ignore-unknown --write",

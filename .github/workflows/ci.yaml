@@ -28,5 +28,8 @@ jobs:
       - name: run lint
         run: yarn lint
 
+      - name: run script tests
+        run: yarn test:scripts
+
       - name: build
         run: yarn build

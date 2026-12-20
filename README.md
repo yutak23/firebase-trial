@@ -263,6 +263,9 @@ Hosting は Cloudflare Pages なので元々対象外。
 
 - Hosting  
   Cloudflare Pages
+  - ビルドに Node.js 24 が必要（`package.json` の `engines.node`）。Pages のプロジェクト設定の
+    `設定 → 変数とシークレット` で `NODE_VERSION=24` を本番・プレビューの両方に設定している。
+    Pages はこの環境変数を `.node-version` より優先するため、Node.js のバージョンを上げるときは両方を更新すること
 
 - Access Management  
   Cloudflare Access(Cloudflare Zero Trust)

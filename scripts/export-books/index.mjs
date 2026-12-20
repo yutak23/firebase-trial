@@ -4,7 +4,8 @@ import { parseArgs } from 'node:util';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Firestore } from '@google-cloud/firestore';
+import { deleteApp, initializeApp } from 'firebase-admin/app';
+import { getFirestore } from 'firebase-admin/firestore';
 
 import { parseMonth, toBookRows, toCsv } from './transform.mjs';
 
@@ -100,7 +101,10 @@ const main = async () => {
 		`読み込み元: ${projectId}${emulatorHost ? `（エミュレータ ${emulatorHost}）` : ''}`
 	);
 
-	const db = new Firestore({ projectId });
+	// 認証情報を渡さないとアプリケーションのデフォルト認証情報（ADC）が使われる。
+	// FIRESTORE_EMULATOR_HOST が設定されていればエミュレータに接続する
+	const app = initializeApp({ projectId }, 'export-books');
+	const db = getFirestore(app);
 	try {
 		const [groupsSnap, usersSnap, booksSnap] = await Promise.all([
 			db.collection('groups').get(),
@@ -150,7 +154,7 @@ const main = async () => {
 			warnings.forEach((warning) => console.warn(`  - ${warning}`));
 		}
 	} finally {
-		await db.terminate();
+		await deleteApp(app);
 	}
 };
 

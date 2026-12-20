@@ -124,12 +124,12 @@ BigQuery を削除する代わりに、Firestore から直接取り出し、同�
 
 #### 方式の比較
 
-| 案                                                                 | 内容                                                                                                                                        | 評価                                                                                                    |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| **A. ローカルで動かす抽出スクリプト**（推奨）                      | Firestore のクライアントライブラリで全明細を読み、CSV を出力 → スプレッドシートの「明細」シートに取り込み、既存のピボットテーブルで集計する | インフラ不要・無料。実装が最も小さい。将来 Firestore を D1 に移しても読み出し部分を差し替えるだけで済む |
-| B. アプリに CSV ダウンロードボタンを付ける                         | 画面で期間を選び、そのグループの明細を CSV で保存                                                                                           | グループの他のメンバーも使える。画面の実装が要る                                                        |
-| C. Google Apps Script                                              | スプレッドシートのメニューから Firestore REST API を呼び、シートに直接書き込む                                                              | 取り込みの手作業が無くなる。OAuth スコープ等の準備が要り、コードがリポジトリの外に置かれやすい          |
-| （不採用）Firestore のマネージドエクスポート → BigQuery に読み込み | —                                                                                                                                           | エクスポートに Blaze プランが必要で、Spark 化の目的と矛盾する                                           |
+| 案                                                                 | 内容                                                                                                                       | 評価                                                                                                    |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| **A. ローカルで動かす抽出スクリプト**（推奨）                      | `firebase-admin` で全明細を読み、CSV を出力 → スプレッドシートの「明細」シートに取り込み、既存のピボットテーブルで集計する | インフラ不要・無料。実装が最も小さい。将来 Firestore を D1 に移しても読み出し部分を差し替えるだけで済む |
+| B. アプリに CSV ダウンロードボタンを付ける                         | 画面で期間を選び、そのグループの明細を CSV で保存                                                                          | グループの他のメンバーも使える。画面の実装が要る                                                        |
+| C. Google Apps Script                                              | スプレッドシートのメニューから Firestore REST API を呼び、シートに直接書き込む                                             | 取り込みの手作業が無くなる。OAuth スコープ等の準備が要り、コードがリポジトリの外に置かれやすい          |
+| （不採用）Firestore のマネージドエクスポート → BigQuery に読み込み | —                                                                                                                          | エクスポートに Blaze プランが必要で、Spark 化の目的と矛盾する                                           |
 
 「後で一括で抽出できれば十分」なので **A** を採用する。他のメンバーも抽出したくなったら B を追加する。
 
@@ -138,13 +138,13 @@ BigQuery を削除する代わりに、Firestore から直接取り出し、同�
 
 #### 抽出スクリプトの設計
 
-- 置き場所: `scripts/export-books.mjs`。ルートの `package.json` に `export:books` スクリプトを追加
-  - **実装済み**: `scripts/export-books/`（使い方は README の「家計簿データの抽出」）
-  - 読み取りには `firebase-admin` ではなく `@google-cloud/firestore` を使い、ルートの devDependencies に入れる。
-    `firebase-admin` の最新版は Node.js 24 以上が必要で、このリポジトリの Node.js 22 では入らないため。
-    Firestore しか使わないので依存も小さく済む（`firebase-cloud-functions/` はステップ5で削除するため、そちらには置かない）
+- **実装済み**: `scripts/export-books/`。`yarn export:books` で実行する（使い方は README の「家計簿データの抽出」）
+  - 読み取りには `firebase-admin` を使い、ルートの devDependencies に入れる（`firebase-cloud-functions/` はステップ5で削除するため、そちらには置かない）
+  - `firebase-admin` の最新版が Node.js 24 以上を必要とするため、ルートの `engines.node` を 24 に上げた（CI も `package.json` の `engines.node` を参照するので 24 で動く）。
+    Cloud Functions の実行環境は `firebase-cloud-functions/package.json` の `engines.node`（22）のまま据え置き、
+    ルートの `postinstall` で functions 側の依存を入れるときだけ `--ignore-engines` を付けている。ステップ5で functions ごと削除する
 - 認証: 実行者の Google アカウントでのログイン（`gcloud auth application-default login`）を使う。
-  **サービスアカウントの鍵は作らない**。サーバー用のクライアントライブラリはセキュリティルールを通らないので、プロジェクトの権限があれば全グループを読める
+  **サービスアカウントの鍵は作らない**。Admin SDK はセキュリティルールを通らないので、プロジェクトの権限があれば全グループを読める
 - 読み取り:
   - `collectionGroup('books')` で全明細、`groups` で全グループ名、`users` で支払者の名前を取得
   - 期間指定は `--from 2024-01 --to 2026-12` のように月単位で受け取り（省略時は全期間）、**全件読んでからスクリプト側で絞り込む**
@@ -395,7 +395,7 @@ allow create: if isSignedIn()
 
 ステップ1〜4で Cloud Functions がすべて無くなった後に行う。
 
-1. `firebase-cloud-functions/` ディレクトリと `firebase.json` の `functions`、`package.json` の `postinstall` を削除
+1. `firebase-cloud-functions/` ディレクトリと `firebase.json` の `functions`、`package.json` の `postinstall`（`--ignore-engines` 付きで functions の依存を入れているもの）を削除
 2. Secret Manager の `GEMINI_API_KEY` を削除
 3. Artifact Registry の `gcf-artifacts` リポジトリ（関数のコンテナイメージ）を削除
 4. `.github/workflows/deploy.yaml` を **Firestore ルール・インデックスのデプロイ用**に変更

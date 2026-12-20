@@ -24,14 +24,6 @@ export const COLUMNS = [
 	'memo'
 ];
 
-// 利用者が入力した文字列を含む列。スプレッドシートで数式として解釈されないように扱う
-const TEXT_COLUMNS = new Set([
-	'group_name',
-	'category_label',
-	'payer_name',
-	'memo'
-]);
-
 const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 const isNonEmptyString = (value) =>
@@ -145,14 +137,18 @@ export const toBookRows = ({
 };
 
 // = + - @ で始まる文字列はスプレッドシートで数式として解釈されるため、先頭に ' を付けて文字列として扱わせる
-// （CSV インジェクション対策。金額のマイナスを壊さないよう、文字列の列だけに適用する）
+// （CSV インジェクション対策）。
+// Firestore のルールは値の中身を検証しておらず、メモ以外（カテゴリー・支払者・ID など）にも
+// グループのメンバーが任意の文字列を書き込めるため、列を問わず文字列の値すべてに適用する。
+// 金額は toPrice で数値にしてあるので対象外になり、マイナスの金額は壊れない
 const FORMULA_PREFIX = /^[=+\-@\t\r]/;
 
-export const escapeCsvField = (value, { text = false } = {}) => {
+export const escapeCsvField = (value) => {
 	if (value === null || value === undefined) return '';
 
 	let field = String(value);
-	if (text && FORMULA_PREFIX.test(field)) field = `'${field}`;
+	if (typeof value === 'string' && FORMULA_PREFIX.test(field))
+		field = `'${field}`;
 
 	return /[",\r\n]/.test(field) || /^\s|\s$/.test(field)
 		? `"${field.replaceAll('"', '""')}"`
@@ -163,9 +159,7 @@ export const toCsv = (rows) => {
 	const lines = [
 		COLUMNS.join(','),
 		...rows.map((row) =>
-			COLUMNS.map((column) =>
-				escapeCsvField(row[column], { text: TEXT_COLUMNS.has(column) })
-			).join(',')
+			COLUMNS.map((column) => escapeCsvField(row[column])).join(',')
 		)
 	];
 	return `${lines.join('\r\n')}\r\n`;

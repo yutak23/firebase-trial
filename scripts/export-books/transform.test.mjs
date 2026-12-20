@@ -233,16 +233,16 @@ describe('escapeCsvField', () => {
 		assert.equal(escapeCsvField(undefined), '');
 	});
 
-	it('文字列の列は数式として解釈される先頭文字を無効化する', () => {
-		assert.equal(
-			escapeCsvField('=HYPERLINK("x")', { text: true }),
-			`"'=HYPERLINK(""x"")"`
-		);
-		assert.equal(escapeCsvField('+81', { text: true }), "'+81");
-		assert.equal(escapeCsvField('@foo', { text: true }), "'@foo");
+	it('文字列は数式として解釈される先頭文字を無効化する', () => {
+		assert.equal(escapeCsvField('=HYPERLINK("x")'), `"'=HYPERLINK(""x"")"`);
+		assert.equal(escapeCsvField('+81'), "'+81");
+		assert.equal(escapeCsvField('-300'), "'-300");
+		assert.equal(escapeCsvField('@foo'), "'@foo");
+		// ' を付けると先頭が空白でなくなるため、クォートは不要
+		assert.equal(escapeCsvField('\tfoo'), "'\tfoo");
 	});
 
-	it('数値の列のマイナスはそのまま', () => {
+	it('数値のマイナスはそのまま', () => {
 		assert.equal(escapeCsvField(-11011), '-11011');
 	});
 });
@@ -268,6 +268,47 @@ describe('toCsv', () => {
 			`${COLUMNS.join(',')}\r\n` +
 				'g1,我が家,b1,2024-01-05,food_expenses,食費,-300,joint,共同,"返品, 返金"\r\n'
 		);
+	});
+
+	it('メモ以外の列（カテゴリー・支払者・ID など）の文字列も数式を無効化し、金額はそのまま', () => {
+		const csv = toCsv([
+			{
+				group_id: '=g',
+				group_name: '+name',
+				book_id: '@b',
+				date: '2024-01-05',
+				cateory: '=HYPERLINK("http://example.com")',
+				category_label: '=HYPERLINK("http://example.com")',
+				price: -300,
+				payer: '=1+1',
+				payer_name: '-x',
+				memo: 'ok'
+			}
+		]);
+		assert.equal(
+			csv.split('\r\n')[1],
+			`'=g,'+name,'@b,2024-01-05,"'=HYPERLINK(""http://example.com"")","'=HYPERLINK(""http://example.com"")",-300,'=1+1,'-x,ok`
+		);
+	});
+
+	it('Firestore に任意の値が書かれていても、変換後の行は数式にならない', () => {
+		const { rows } = toBookRows({
+			books: [
+				{
+					id: 'b1',
+					groupId: 'g1',
+					data: {
+						date: { toDate: () => new Date('2024-01-01T00:00:00Z') },
+						// 金額は文字列で書かれていても数値に変換される
+						price: '-500',
+						cateory: '=cmd',
+						payer: '@payer'
+					}
+				}
+			]
+		});
+		const line = toCsv(rows).split('\r\n')[1];
+		assert.equal(line, "g1,,b1,2024-01-01,'=cmd,'=cmd,-500,'@payer,,");
 	});
 
 	it('明細が無くてもヘッダーは出す', () => {

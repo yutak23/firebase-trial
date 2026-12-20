@@ -9,6 +9,12 @@ service cloud.firestore {
           return hashing.md5(request.auth.token.email).toHexString().lower();
     }
 
+    // 招待履歴のドキュメント ID（src/service/invite-reply.js の inviteHistoryId と同じ規則）
+    // created_at を持たない古い招待は 0 として扱う
+    function inviteHistoryIdOf(inviteId, invite) {
+      return inviteId + '_' + string(invite.get('created_at', 0));
+    }
+
     match /users/{userId} {
       function isValidOwnerGroupCountUpdate() {
         return request.resource.data.diff(resource.data).affectedKeys().hasOnly(["owner_group_count"]) && resource.data.owner_group_count + 1 == getAfter(/databases/$(database)/documents/users/$(userId)).data.owner_group_count;
@@ -29,8 +35,30 @@ service cloud.firestore {
       // allow delete: if isSignedIn() && resource.data.created_by == request.auth.uid;
 
       match /member_users/{userId} {
+        // 招待された本人が、招待を承認して自分をメンバーに追加する場合
+        // 招待の削除（＝ invites の delete ルールにより、承認の履歴の作成）と同じ batch でのみ許可する
+        function isJoiningByInvite() {
+          let invitePath = /databases/$(database)/documents/groups/$(groupId)/invites/$(userId);
+          let user = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+          let member = request.resource.data;
+          return exists(invitePath)
+            && !existsAfter(invitePath)
+            && get(invitePath).data.invited_user_email == request.auth.token.email
+            && member.keys().hasOnly(["id", "email", "first_name", "last_name", "logo_uri", "group_id"])
+            && member.id == request.auth.uid
+            && member.email == request.auth.token.email
+            && member.first_name == user.first_name
+            && member.last_name == user.last_name
+            && member.logo_uri == user.logo_uri
+            && member.group_id == groupId;
+        }
+
         allow read: if isSignedIn() && exists(/databases/$(database)/documents/groups/$(groupId)/member_users/$(reqAuthEmailToMd5())); // サブコレクションなのでここでルール設定が必要
-        allow create: if isSignedIn() && reqAuthEmailToMd5() == userId && getAfter(/databases/$(database)/documents/groups/$(groupId)).data.created_by == request.auth.uid; // created_byをなくするのであればfunctionsで対応する必要がある
+        // グループ作成者が作成時に自分を追加する場合（WelcomeView のトランザクション）か、招待を承認した本人
+        allow create: if isSignedIn() && reqAuthEmailToMd5() == userId && (
+          getAfter(/databases/$(database)/documents/groups/$(groupId)).data.created_by == request.auth.uid
+          || isJoiningByInvite()
+        );
         allow update, delete: if false; // functionsからのみ操作可能
         // allow update: if request.auth != null && request.auth.uid == userId; // <- このルールでフロントから更新を許可してもいい
       }
@@ -55,7 +83,9 @@ service cloud.firestore {
 
       match /invites/{inviteId} {
         function isValidKeys() {
-          return request.resource.data.keys().hasAll(["group_id","group_name","invited_user_email","inviter_uid","inviter_first_name","inviter_last_name","inviter_logo_uri"])
+          // created_at は招待履歴のドキュメント ID に使うため必須
+          return request.resource.data.keys().hasAll(["group_id","group_name","invited_user_email","inviter_uid","inviter_first_name","inviter_last_name","inviter_logo_uri","created_at"])
+            && request.resource.data.created_at is int
         }
 
         function isValidInviter() {
@@ -81,12 +111,35 @@ service cloud.firestore {
 
         allow create: if isSignedIn() && isValidKeys() && isValidInviter() && isValidInvitId() && isGroupMember() && isNotInvited() && isNotGroupMemberInvitedUser();
         allow read: if isSignedIn() && exists(/databases/$(database)/documents/groups/$(groupId)/member_users/$(reqAuthEmailToMd5()));
-        allow update, delete: if false; // TODO 招待取り消しを招待者ならできるを実装する
+        // 被招待者本人が、招待への返答（承認・拒否）の履歴を同じ batch で作る場合にのみ削除できる
+        allow delete: if isSignedIn()
+          && inviteId == reqAuthEmailToMd5()
+          && existsAfter(/databases/$(database)/documents/groups/$(groupId)/invite_histories/$(inviteHistoryIdOf(inviteId, resource.data)));
+        allow update: if false; // TODO 招待取り消しを招待者ならできるを実装する
       }
 
-      // 過去の招待履歴（リードオンリー）
-      match /invite_histories/{inviteHistoryId} {
-        allow create, update, delete: if false;
+      // 過去の招待履歴
+      match /invite_histories/{historyId} {
+        // 被招待者本人が、自分宛ての招待に返答する場合
+        // - 招待の削除と同じ batch であること
+        // - 内容は招待をそのまま写し、status だけを足したものであること
+        // - 承認ならメンバーへの追加も同じ batch で行い、拒否なら行わないこと
+        function isInviteReply() {
+          let inviteId = reqAuthEmailToMd5();
+          let invitePath = /databases/$(database)/documents/groups/$(groupId)/invites/$(inviteId);
+          let memberPath = /databases/$(database)/documents/groups/$(groupId)/member_users/$(inviteId);
+          let history = request.resource.data;
+          return exists(invitePath)
+            && !existsAfter(invitePath)
+            && get(invitePath).data.invited_user_email == request.auth.token.email
+            && historyId == inviteHistoryIdOf(inviteId, get(invitePath).data)
+            && history.diff(get(invitePath).data).affectedKeys().hasOnly(["status"])
+            && history.status in ["accept", "reject"]
+            && (history.status == "accept") == (existsAfter(memberPath) && !exists(memberPath));
+        }
+
+        allow create: if isSignedIn() && isInviteReply();
+        allow update, delete: if false;
         allow read: if isSignedIn() && exists(/databases/$(database)/documents/groups/$(groupId)/member_users/$(reqAuthEmailToMd5()));
       }
     }

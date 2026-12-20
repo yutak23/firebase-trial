@@ -34,8 +34,8 @@ module.exports = {
 	},
 	overrides: [
 		{
-			// 手元で実行する Node.js の CLI スクリプト
-			files: ['scripts/**/*.mjs'],
+			// 手元や CI で実行する Node.js のスクリプトとテスト
+			files: ['scripts/**/*.mjs', 'tests/**/*.mjs'],
 			env: { node: true, browser: false },
 			rules: {
 				// 実行結果を標準出力に出すのが役目のため

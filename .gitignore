@@ -69,6 +69,10 @@ node_modules/
 firebase-cloud-functions/.env.local
 firebase-cloud-functions/.secret.local
 
+# Cloudflare Pages Functions のローカル用シークレットと作業ファイル
+.dev.vars
+.wrangler/
+
 # Node
 **/node_modules/*
 

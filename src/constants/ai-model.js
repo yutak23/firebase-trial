@@ -1,5 +1,5 @@
 // レシート解析に使えるAIモデル。
-// 追加・変更する場合は firebase-cloud-functions/index.js の RECEIPT_MODELS も合わせること
+// 追加・変更する場合は functions/_lib/receipt.js の RECEIPT_MODELS も合わせること
 // （サーバ側でも同じ一覧で検証しており、ここにしかないモデルを指定すると invalid-argument になる）
 // key はモデルIDにドットや記号が含まれてi18nのキーに使えないため、翻訳キー用に別で持つ
 // 先頭が既定のモデル（設定画面の並び順もこの順になる）

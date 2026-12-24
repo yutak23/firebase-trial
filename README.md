@@ -14,8 +14,8 @@
 家計簿の登録ダイアログでレシートを撮影すると、日付・金額・カテゴリ・店名（メモ）を自動補完する。
 画像は解析に使うだけで保存しない。
 
-解析は Cloud Functions の `scanReceipt`（callable, App Check 必須）から Gemini API を呼んで行うため、
-API キーの設定が必要。
+解析は Cloudflare Pages Functions の `POST /api/receipts/scan`（`functions/`）から Gemini API を呼んで行う。
+Firebase の ID トークンと App Check のトークンを検証してから呼び出す。
 
 ### 使用するモデルの切り替え
 
@@ -29,58 +29,51 @@ API キーの設定が必要。
 | Gemini 3.6 Flash      | `gemini-3.6-flash`      | 読み取り精度を優先                       |
 | Gemini 3.5 Flash Lite | `gemini-3.5-flash-lite` | 速度とコストを優先                       |
 
-選択肢は画面側の `src/constants/ai-model.js` と Cloud Functions 側の
+選択肢は画面側の `src/constants/ai-model.js` と `functions/_lib/receipt.js` の
 `RECEIPT_MODELS` の両方で持っている。呼び出し元が指定したモデル名をそのまま
 Gemini に渡さないよう、サーバ側でも一覧に無いモデルは `invalid-argument` で弾くため、
-モデルを追加・変更するときは両方を合わせること。
+モデルを追加・変更するときは両方を合わせること（一致していることはテストで確認している）。
 
-- [Google AI Studio](https://aistudio.google.com/apikey) で API キーを取得
+### API キーの設定
 
-- ローカル（エミュレータ）  
-  `firebase-cloud-functions/.secret.local` に `GEMINI_API_KEY=<取得したキー>` を記載（gitignore 済み）。
-  `runWith({ secrets: [...] })` で宣言したシークレットは `.env.local` からは読み込まれず、
-  エミュレータは `.secret.local` を参照する
+[Google AI Studio](https://aistudio.google.com/apikey) で API キーを取得して設定する。
 
-- 本番  
-  `npx firebase functions:secrets:set GEMINI_API_KEY` でシークレットを登録してから
-  `yarn deploy:exclude:hosting` でデプロイ
+- 本番・プレビュー  
+  Cloudflare ダッシュボードの Pages プロジェクトの`設定 → 変数とシークレット`に、
+  `GEMINI_API_KEY` を**シークレット（暗号化）**として登録する（本番とプレビューの両方）。
+  変更は次のデプロイから反映される
+
+- ローカル  
+  リポジトリ直下の `.dev.vars` に `GEMINI_API_KEY=<取得したキー>` を記載（gitignore 済み）
 
 キーはリポジトリが public のためソースコードに直書きしないこと。
 `src/`配下に置くと Vite がバンドルに埋め込み、全訪問者に配布されるので特に不可。
 
-### CLI を使わずコンソールから設定する場合
+### ローカルでの動かし方
 
-Firebase コンソールにシークレットの管理画面はないが、実体は Google Cloud Secret Manager なので
-GCP コンソールから設定できる。コード側の変更は不要
-（`runWith({ secrets: ['GEMINI_API_KEY'] })` がそのまま参照する）。
+```bash
+yarn dev:functions   # Pages Functions を 8788 番で起動
+yarn dev             # 画面。/api は 8788 番に流れる
+yarn test:functions  # Pages Functions のテスト
+```
 
-1. [Secret Manager](https://console.cloud.google.com/security/secret-manager?project=fir-cloud-functions-trial)
-   を開く（初回は Secret Manager API の有効化が必要）
-2. `シークレットを作成`をクリックし、名前に `GEMINI_API_KEY`（コード内の参照名と完全一致させる）、
-   値に取得した API キーを入力して作成
-3. 作成したシークレットの`権限`タブ →`アクセスを許可`で、Cloud Functions の
-   ランタイムサービスアカウント `fir-cloud-functions-trial@appspot.gserviceaccount.com` に
-   `Secret Manager のシークレット アクセサー`(`roles/secretmanager.secretAccessor`)を付与する。
-   `ロール別に表示`に切り替えて`シークレット アクセサー`の下に当該サービスアカウントが
-   入っていれば設定完了
-4. `yarn deploy:exclude:hosting` でデプロイし、Cloud Functions のログに
-   `scanReceipt` の起動エラー（シークレット参照失敗）が出ていないことを確認
+ローカルでは Auth エミュレータのトークンに署名が無いため、署名と App Check の検証を省く
+（`ENVIRONMENT=local` かつホスト名が localhost のときだけ）。
 
-App Engine のデフォルトサービスアカウントはプロジェクトレベルで`編集者`を継承しているため、
-権限タブに`編集者`として表示されることがあるが、**これではシークレットの値を読めない**。
-[公式ドキュメント](https://docs.cloud.google.com/secret-manager/docs/access-control)のとおり
-`secretmanager.versions.access` はオーナーには含まれるが編集者・閲覧者には含まれないため、
-手順3の`シークレット アクセサー`の付与は必須。
+`wrangler.toml` は置いていない。置くとダッシュボードの設定より優先され、変数の管理が分かれるため。
 
 ### 解析に失敗する場合
 
 失敗時は登録ダイアログのアラートにエラーの詳細（`code` / `message` / `details`）が表示されるので、
 まずそれを見る。`details.stage` が `gemini` ならモデル呼び出し、`parse` なら応答の解析で失敗している。
 
+`details.stage` が `response` の場合は、Cloudflare がエラーページを返している。
+CPU 時間の上限（無料枠は 1 リクエスト 10ms）を超えた可能性があるため、ダッシュボードの Functions のログを確認する。
+
 `404 NOT_FOUND` が出る場合はモデルが使えなくなっている可能性がある。
 古いモデルは ListModels には残ったまま、`generateContent` すると
 `This model ... is no longer available to new users` で 404 になることがある
-（`gemini-2.5-flash` がこれに該当したため `index.js` の `RECEIPT_MODELS` から外した）。
+（`gemini-2.5-flash` がこれに該当したため `RECEIPT_MODELS` から外した）。
 実際に使えるモデルは以下で確認できる。
 
 ```bash

@@ -289,7 +289,7 @@ Turnstile への置き換えは不要で、画面側の変更が最小になる�
 
 #### Gemini の呼び出し
 
-- `@google/genai` が Workers ランタイムで動くかをまず確認し、動かなければ REST（`generateContent`）を `fetch` で直接呼ぶ
+- CPU 時間とバンドルサイズを抑えるため、`@google/genai` は使わず REST（`generateContent`）を `fetch` で直接呼ぶ
 - API キーは Pages プロジェクトの `設定 → 変数とシークレット` に `GEMINI_API_KEY`（暗号化）として登録。ローカルは `.dev.vars`（gitignore に追加）
 - `RECEIPT_MODELS` の許可リスト、`sanitizeReceipt`、`redactSecrets`、`toErrorDetail` はそのまま移植する
 - **無料枠**:
@@ -317,6 +317,16 @@ Turnstile への置き換えは不要で、画面側の変更が最小になる�
 - エラー時はレスポンスの `{ code, message, details }` を Error に詰めて投げる。
   `HomeView.vue` のエラー詳細表示（`code` / `message` / `details` を表示）はそのまま使える
 - ローカル開発: `wrangler pages dev` で Functions を起動し（既定ポート 8788）、`vite.config.js` の `server.proxy` で `/api` をそこへ流す
+
+#### 実装状況
+
+実装済み（Cloud Functions の `scanReceipt` の削除を除く）。計画からの差分:
+
+- 画像は base64 ではなくバイナリで送り、サーバー側のネイティブ処理（`Uint8Array.prototype.toBase64`）で変換する。
+  手元（Node.js）の計測では、600KB の画像の変換と組み立てが約 2ms。base64 文字列で受けて検査する方式は 10ms を超えた。
+  **本番の CPU 時間はダッシュボードで確認すること**（手元の値は目安）
+- `src/constants/ai-model.js` とサーバーの `RECEIPT_MODELS` の一致をテストで確認する
+- 429（回数上限）は専用の文言を表示する
 
 #### 切り替えと切り戻し
 

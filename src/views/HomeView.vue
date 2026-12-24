@@ -142,14 +142,14 @@ const receiptInput = ref(null);
 const openReceiptInput = () => {
 	receiptInput.value.click();
 };
-// 画面だけで原因を追えるように、callableのcode/message/detailsを組み立てる
+// 画面だけで原因を追えるように、APIのcode/message/detailsを組み立てる
 const toScanErrorDetail = (e) => {
 	const lines = [`time: ${DateTime.now().toISO()}`];
 
 	if (e?.code) lines.push(`code: ${e.code}`);
 	lines.push(`message: ${e?.message ?? String(e)}`);
 
-	// Cloud Functions が HttpsError に付けた details をそのまま出す
+	// API（functions/api/receipts/scan.js）が付けた details をそのまま出す
 	const details = e?.details;
 	if (details !== undefined && details !== null)
 		lines.push(
@@ -214,7 +214,11 @@ const onReceiptSelected = async (event) => {
 	} catch (e) {
 		if (isStale()) return;
 		console.error(e);
-		scanError.value = t('groups.add_book_data_dialog.receipt.error');
+		// Gemini の無料枠の回数上限に達した場合は、待てば使えることを伝える
+		scanError.value =
+			e?.details?.status === 429
+				? t('groups.add_book_data_dialog.receipt.rate_limited')
+				: t('groups.add_book_data_dialog.receipt.error');
 		scanErrorDetail.value = toScanErrorDetail(e);
 	} finally {
 		// 古いスキャンが後発スキャンのローディング状態を消さないようにする

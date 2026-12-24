@@ -142,14 +142,14 @@ const receiptInput = ref(null);
 const openReceiptInput = () => {
 	receiptInput.value.click();
 };
-// 画面だけで原因を追えるように、callableのcode/message/detailsを組み立てる
+// 画面だけで原因を追えるように、APIのcode/message/detailsを組み立てる
 const toScanErrorDetail = (e) => {
 	const lines = [`time: ${DateTime.now().toISO()}`];
 
 	if (e?.code) lines.push(`code: ${e.code}`);
 	lines.push(`message: ${e?.message ?? String(e)}`);
 
-	// Cloud Functions が HttpsError に付けた details をそのまま出す
+	// API（functions/api/receipts/scan.js）が付けた details をそのまま出す
 	const details = e?.details;
 	if (details !== undefined && details !== null)
 		lines.push(
@@ -159,6 +159,14 @@ const toScanErrorDetail = (e) => {
 		);
 
 	return lines.join('\n');
+};
+// 待てば直るエラーは、そのことが分かる文言にする
+const scanErrorKey = (e) => {
+	const { stage, status, name } = e?.details ?? {};
+	if (stage !== 'gemini') return 'error';
+	if (status === 429) return 'rate_limited'; // 無料枠の回数上限
+	if (status === 503 || name === 'TimeoutError') return 'busy';
+	return 'error';
 };
 const copyScanErrorDetail = async () => {
 	// スマホでは長文を選択しづらいため、コピーできるようにする
@@ -214,7 +222,9 @@ const onReceiptSelected = async (event) => {
 	} catch (e) {
 		if (isStale()) return;
 		console.error(e);
-		scanError.value = t('groups.add_book_data_dialog.receipt.error');
+		scanError.value = t(
+			`groups.add_book_data_dialog.receipt.${scanErrorKey(e)}`
+		);
 		scanErrorDetail.value = toScanErrorDetail(e);
 	} finally {
 		// 古いスキャンが後発スキャンのローディング状態を消さないようにする

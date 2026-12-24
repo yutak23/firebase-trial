@@ -22,5 +22,10 @@ export default defineConfig({
 			'@': fileURLToPath(new URL('./src', import.meta.url))
 		}
 	},
-	server: { host: '0.0.0.0', port: 8080 }
+	server: {
+		host: '0.0.0.0',
+		port: 8080,
+		// Pages Functions（yarn dev:functions）に流す
+		proxy: { '/api': { target: 'http://127.0.0.1:8788', changeOrigin: true } }
+	}
 });

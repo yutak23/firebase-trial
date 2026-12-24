@@ -33,6 +33,7 @@
 		"firebase-admin": "^14.2.0",
 		"firebase-tools": "^15.26.0",
 		"firebaseui": "^6.1.0",
+		"jose": "^6.3.1",
 		"license-checker": "^25.0.1",
 		"lint-staged": "^17.3.0",
 		"lodash": "^4.17.21",
@@ -51,10 +52,12 @@
 		"vue-i18n": "^11.1.11",
 		"vue-router": "^5.2.0",
 		"vuetify": "^4.1.8",
-		"webfontloader": "^1.6.28"
+		"webfontloader": "^1.6.28",
+		"wrangler": "^4.177.0"
 	},
 	"scripts": {
 		"dev": "vite --mode localdev",
+		"dev:functions": "wrangler pages dev public --ip 127.0.0.1 --port 8788 --compatibility-date 2026-12-01 --binding ENVIRONMENT=local",
 		"build": "vite build",
 		"preview": "vite preview",
 		"start": "NODE_ENV=local firebase emulators:start",
@@ -65,6 +68,7 @@
 		"gen:schema:view:group_books": "npx @firebaseextensions/fs-bq-schema-views --non-interactive --project=fir-cloud-functions-trial --dataset=firestore_export --table-name-prefix=group_books --schema-files=./gen-schema-view/group_books.json",
 		"export:books": "node scripts/export-books/index.mjs",
 		"test:scripts": "node --test 'scripts/**/*.test.mjs'",
+		"test:functions": "node --test 'tests/functions/**/*.test.mjs'",
 		"test:rules": "firebase emulators:exec --only firestore --project demo-rules-test \"node --test 'tests/rules/**/*.test.mjs'\"",
 		"pull:indexes": "firebase firestore:indexes > firestore.indexes.json",
 		"deploy": "firebase deploy",

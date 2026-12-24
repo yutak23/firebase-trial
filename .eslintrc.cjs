@@ -36,11 +36,22 @@ module.exports = {
 		{
 			// 手元や CI で実行する Node.js のスクリプトとテスト
 			files: ['scripts/**/*.mjs', 'tests/**/*.mjs'],
-			env: { node: true, browser: false },
+			env: { node: true, browser: false, es2021: true },
 			rules: {
 				// 実行結果を標準出力に出すのが役目のため
 				'no-console': 'off',
 				// Node.js の ESM は相対パスの import に拡張子が必須
+				'import/extensions': ['error', 'ignorePackages']
+			}
+		},
+		{
+			// Cloudflare Pages Functions（Workers ランタイム）
+			files: ['functions/**/*.js'],
+			env: { worker: true, browser: false },
+			rules: {
+				// Workers のログは console で出す
+				'no-console': 'off',
+				// テストで Node.js から直接読み込むため
 				'import/extensions': ['error', 'ignorePackages']
 			}
 		}

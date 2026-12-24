@@ -5,6 +5,7 @@ import { HttpError, toErrorResponse } from '../../_lib/http-error.js';
 import { verifyRequest } from '../../_lib/verify-firebase.js';
 import {
 	DEFAULT_RECEIPT_MODEL,
+	FALLBACK_RECEIPT_MODEL,
 	RECEIPT_MAX_IMAGE_BYTES,
 	RECEIPT_MIME_TYPES,
 	buildGeminiBody,
@@ -14,7 +15,8 @@ import {
 	toErrorDetail
 } from '../../_lib/receipt.js';
 
-const GEMINI_TIMEOUT_MS = 60 * 1000;
+// 混雑時に長く待たせないよう、1つのモデルを待つ時間を短めにして別のモデルに切り替える
+const GEMINI_TIMEOUT_MS = 25 * 1000;
 
 const parseRequest = async (request) => {
 	const mimeType = request.headers.get('Content-Type');
@@ -73,6 +75,35 @@ const callGemini = async ({ image, mimeType, model }, apiKey) => {
 	}
 };
 
+const isBusy = ({ details }) =>
+	details?.stage === 'gemini' &&
+	(details.status === 503 || details.name === 'TimeoutError');
+
+// 混雑（503）かタイムアウトのときだけ、別のモデルで1回だけやり直す
+const callGeminiWithFallback = async (input, apiKey) => {
+	try {
+		return {
+			model: input.model,
+			response: await callGemini(input, apiKey)
+		};
+	} catch (e) {
+		if (!isBusy(e) || input.model === FALLBACK_RECEIPT_MODEL) throw e;
+
+		const model = FALLBACK_RECEIPT_MODEL;
+		try {
+			return { model, response: await callGemini({ ...input, model }, apiKey) };
+		} catch (fallbackError) {
+			// 最初に選ばれたモデルの失敗も分かるようにする
+			fallbackError.details.fallbackFrom = {
+				model: input.model.id,
+				name: e.details.name,
+				status: e.details.status
+			};
+			throw fallbackError;
+		}
+	}
+};
+
 const parseReceipt = (response, model) => {
 	const text = extractText(response);
 	try {
@@ -107,13 +138,16 @@ export const onRequestPost = async ({ request, env }) => {
 			throw new HttpError('internal', 'GEMINI_API_KEY is not configured.');
 		}
 
-		const response = await callGemini(input, env.GEMINI_API_KEY);
-		const result = parseReceipt(response, input.model);
+		const { model, response } = await callGeminiWithFallback(
+			input,
+			env.GEMINI_API_KEY
+		);
+		const result = parseReceipt(response, model);
 
 		console.log(
 			'scanReceipt success',
 			`uid: ${uid}`,
-			`model: ${input.model.id}`,
+			`model: ${model.id}`,
 			`detected: ${result.price !== null}`
 		);
 		return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });

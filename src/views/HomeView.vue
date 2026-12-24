@@ -160,6 +160,14 @@ const toScanErrorDetail = (e) => {
 
 	return lines.join('\n');
 };
+// 待てば直るエラーは、そのことが分かる文言にする
+const scanErrorKey = (e) => {
+	const { stage, status, name } = e?.details ?? {};
+	if (stage !== 'gemini') return 'error';
+	if (status === 429) return 'rate_limited'; // 無料枠の回数上限
+	if (status === 503 || name === 'TimeoutError') return 'busy';
+	return 'error';
+};
 const copyScanErrorDetail = async () => {
 	// スマホでは長文を選択しづらいため、コピーできるようにする
 	try {
@@ -214,11 +222,9 @@ const onReceiptSelected = async (event) => {
 	} catch (e) {
 		if (isStale()) return;
 		console.error(e);
-		// Gemini の無料枠の回数上限に達した場合は、待てば使えることを伝える
-		scanError.value =
-			e?.details?.status === 429
-				? t('groups.add_book_data_dialog.receipt.rate_limited')
-				: t('groups.add_book_data_dialog.receipt.error');
+		scanError.value = t(
+			`groups.add_book_data_dialog.receipt.${scanErrorKey(e)}`
+		);
 		scanErrorDetail.value = toScanErrorDetail(e);
 	} finally {
 		// 古いスキャンが後発スキャンのローディング状態を消さないようにする

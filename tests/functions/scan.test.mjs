@@ -112,7 +112,7 @@ before(async () => {
 		if (jwks[url.hostname]) return Response.json(jwks[url.hostname]);
 		assert.equal(url.hostname, 'generativelanguage.googleapis.com');
 		geminiCalls.push({ url, init });
-		return geminiResponse();
+		return geminiResponse(url);
 	};
 	console.log = (...args) => logs.push(args);
 	console.error = (...args) => logs.push(args);
@@ -252,6 +252,57 @@ describe('入力の検証', () => {
 	});
 });
 
+describe('混雑時の切り替え', () => {
+	const LITE = 'gemini-3.5-flash-lite';
+	const busy = () =>
+		Response.json(
+			{ error: { code: 503, message: 'high demand', status: 'UNAVAILABLE' } },
+			{ status: 503 }
+		);
+	const timeout = () => {
+		throw new DOMException('aborted due to timeout', 'TimeoutError');
+	};
+	const ok = () => geminiOk({ totalPrice: 500 });
+	const calledModels = () =>
+		geminiCalls.map(({ url }) => /models\/(.+):/.exec(url.pathname)[1]);
+
+	[
+		['503', busy],
+		['タイムアウト', timeout]
+	].forEach(([name, fail]) => {
+		it(`${name}なら 3.5 Flash Lite でやり直す`, async () => {
+			geminiResponse = ({ pathname }) =>
+				pathname.includes(LITE) ? ok() : fail();
+			const { status, body } = await call();
+			assert.equal(status, 200);
+			assert.equal(body.price, 500);
+			assert.deepEqual(calledModels(), [RECEIPT_MODELS[0].id, LITE]);
+		});
+	});
+
+	it('両方だめなら、両方の失敗が分かるエラーを返す', async () => {
+		geminiResponse = ({ pathname }) =>
+			pathname.includes(LITE) ? busy() : timeout();
+		const { status, body } = await call();
+		assert.equal(status, 500);
+		assert.equal(geminiCalls.length, 2);
+		assert.equal(body.details.model, LITE);
+		assert.equal(body.details.status, 503);
+		assert.deepEqual(body.details.fallbackFrom, {
+			model: RECEIPT_MODELS[0].id,
+			name: 'TimeoutError',
+			status: null
+		});
+	});
+
+	it('3.5 Flash Lite を選んでいるときはやり直さない', async () => {
+		geminiResponse = busy;
+		const { status } = await call({ query: `model=${LITE}` });
+		assert.equal(status, 500);
+		assert.deepEqual(calledModels(), [LITE]);
+	});
+});
+
 describe('Gemini の失敗', () => {
 	it('エラーの概要を返す（429 を画面で判別できる）', async () => {
 		geminiResponse = () =>
@@ -269,6 +320,8 @@ describe('Gemini の失敗', () => {
 		assert.equal(status, 500);
 		assert.equal(body.details.stage, 'gemini');
 		assert.equal(body.details.status, 429);
+		// 混雑ではないのでやり直さない
+		assert.equal(geminiCalls.length, 1);
 		assert.equal(body.details.apiStatus, 'RESOURCE_EXHAUSTED');
 		assert.doesNotMatch(JSON.stringify([body, logs]), /secret-value/);
 	});

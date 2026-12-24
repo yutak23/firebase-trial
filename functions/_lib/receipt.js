@@ -16,6 +16,10 @@ export const RECEIPT_MODELS = [
 	{ id: 'gemini-3.5-flash-lite', thinkingLevel: 'LOW' }
 ];
 export const DEFAULT_RECEIPT_MODEL = RECEIPT_MODELS[0];
+// 選ばれたモデルが混雑しているときに代わりに使うモデル
+export const FALLBACK_RECEIPT_MODEL = RECEIPT_MODELS.find(
+	({ id }) => id === 'gemini-3.5-flash-lite'
+);
 export const findReceiptModel = (id) =>
 	RECEIPT_MODELS.find((model) => model.id === id) ?? null;
 export const RECEIPT_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
@@ -119,7 +123,8 @@ export const toErrorDetail = (stage, e, extra = {}) => {
 	return {
 		stage,
 		name: typeof e?.name === 'string' ? e.name : 'Error',
-		status: e?.status ?? e?.code ?? null,
+		// タイムアウト（DOMException）の code は HTTP のステータスと紛らわしい番号なので使わない
+		status: e?.status ?? null,
 		...(api ? { apiStatus: api.apiStatus } : {}),
 		message: redactSecrets(api?.message ?? raw).slice(0, 500),
 		...extra

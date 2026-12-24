@@ -67,6 +67,9 @@ yarn test:functions  # Pages Functions のテスト
 失敗時は登録ダイアログのアラートにエラーの詳細（`code` / `message` / `details`）が表示されるので、
 まずそれを見る。`details.stage` が `gemini` ならモデル呼び出し、`parse` なら応答の解析で失敗している。
 
+選んだモデルが混雑（503）しているか 25 秒以内に応答しない場合は、自動で Gemini 3.5 Flash Lite に切り替えて
+1 回だけやり直す。それも失敗すると、`details.fallbackFrom` に最初のモデルの失敗内容が入る。
+
 `details.stage` が `response` の場合は、Cloudflare がエラーページを返している。
 CPU 時間の上限（無料枠は 1 リクエスト 10ms）を超えた可能性があるため、ダッシュボードの Functions のログを確認する。
 

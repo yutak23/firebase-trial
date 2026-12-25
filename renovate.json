@@ -24,7 +24,6 @@
 			"matchPackageNames": [
 				"@commitlint/cli",
 				"@commitlint/config-conventional",
-				"@firebaseextensions/fs-bq-schema-views",
 				"@mdi/font",
 				"@rushstack/eslint-patch",
 				"@vitejs/plugin-vue",
@@ -60,7 +59,6 @@
 				"vue-router",
 				"vuetify",
 				"webfontloader",
-				"@google-cloud/bigquery",
 				"camelcase-keys",
 				"crypto-js",
 				"firebase-admin",

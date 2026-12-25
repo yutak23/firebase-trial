@@ -220,24 +220,26 @@ BigQuery を削除する代わりに、Firestore から直接取り出し、同�
 アプリの機能で BigQuery に依存しているところは無い（コードからの参照は検証用の `testQuery` だけ）。
 スプレッドシートへの書き出しはステップ0の抽出スクリプトに置き換え済みであることが前提。
 
-作業:
+#### 実装状況
 
-1. 拡張機能を5個アンインストール（拡張機能が作った関数・Cloud Tasks キューも一緒に消える）
-   ```bash
-   for i in firestore-bigquery-export firestore-bigquery-export-8wuk firestore-bigquery-export-bcu4 \
-            firestore-bigquery-export-xeg0 firestore-bigquery-export-xifi; do
-     npx firebase ext:uninstall $i --project fir-cloud-functions-trial
-   done
-   ```
-2. BigQuery のデータセット `firestore_export` を削除（`bq rm -r -d fir-cloud-functions-trial:firestore_export`）
-3. リポジトリから削除
-   - `firebase-cloud-functions/index.js` の `testQuery` と BigQuery クライアント、`@google-cloud/bigquery` 依存
-   - `extensions/`、`firebase.json` の `extensions`、`.firebaserc` の `etags`
-   - `gen-schema-view/`、`package.json` の `gen:schema:view:group_books` スクリプトと `@firebaseextensions/fs-bq-schema-views`
-   - `docker-compose.yaml`（BigQuery エミュレータ用）
-   - `deploy:exclude:hosting` スクリプトの `extensions`
+- [x] BigQuery の最終バックアップ（全テーブル・ビューの中身とスキーマ）をリポジトリの外に保存（2026-12-25）
+- [x] BigQuery の明細と `yarn export:books` の出力を全件突き合わせ、日付・カテゴリー・金額・支払者・メモの一致を確認（2026-12-25）
+- [x] リポジトリから BigQuery 関連を削除（`testQuery` と `@google-cloud/bigquery`、`extensions/`、`firebase.json` の `extensions`、
+      `.firebaserc` の `etags`、`gen-schema-view/`、`gen:schema:view:group_books`、`docker-compose.yaml`）
+- [ ] スプレッドシートの切り替え（ステップ0の手順。データセットを消す前に、集計表の値での固定まで終える）
+- [ ] 本番の拡張機能を5個アンインストール
+- [ ] BigQuery のデータセット `firestore_export` を削除
 
-確認: アプリの全画面が今まで通り動く。Cloud Functions の一覧から `ext-firestore-bigquery-export-*` が消えている。
+#### 本番側の削除手順
+
+1. Firebase コンソールの `Extensions` で、`firestore-bigquery-export` の5個（末尾 なし / `8wuk` / `bcu4` / `xeg0` / `xifi`）をアンインストールする
+   - `firebase ext:uninstall` は **`firebase.json` を書き換えるだけ**で、本番の拡張機能は消えない（firebase-tools 11 以降）
+   - `firebase deploy --only extensions` でも削除できるが、拡張機能の有無にかかわらず Compute Engine API の有効化と
+     `roles/eventarc.eventReceiver` の付与を行う（`--dry-run` でも同じ。15.26.0 で確認）ため使わない
+2. アンインストールしても BigQuery のデータは残る。スプレッドシートの切り替えが済んでから
+   データセットを削除する（`bq rm -r -d fir-cloud-functions-trial:firestore_export`）
+
+確認: アプリの全画面が今まで通り動く。Cloud Functions の一覧から `ext-firestore-bigquery-export-*` と `testQuery` が消えている。
 
 ### ステップ2: `createGroupMemberUsers` の削除
 

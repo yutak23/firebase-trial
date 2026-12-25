@@ -3,16 +3,11 @@ import * as functions from 'firebase-functions/v1';
 // firebase-admin v14 で名前空間APIが削除されたため、モジュラーAPIのサブパスから読み込む
 // eslint-disable-next-line import/no-unresolved
 import { initializeApp } from 'firebase-admin/app';
-import { BigQuery } from '@google-cloud/bigquery';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const isLocal = process.env.NODE_ENV === 'local';
 
 initializeApp();
-
-const bigquery = isLocal
-	? new BigQuery({ apiEndpoint: 'http://localhost:9050' })
-	: new BigQuery();
 
 // レシート画像から家計簿の入力内容を推定する
 // gemini-2.5-flash は新規ユーザーには提供されなくなり404になるため、後継モデルを使う
@@ -135,6 +130,8 @@ const sanitizeReceipt = (parsed) => {
 	return { date, storeName, price, category };
 };
 
+// export 名がそのまま関数名になるため、1つだけでも default export にはしない
+// eslint-disable-next-line import/prefer-default-export
 export const scanReceipt = functions
 	.region('asia-northeast1')
 	.runWith({
@@ -254,19 +251,4 @@ export const scanReceipt = functions
 		);
 
 		return result;
-	});
-
-// 検証用 テンポラリー
-export const testQuery = functions
-	.region('asia-northeast1')
-	.https.onRequest(async (req, res) => {
-		const [result] = await bigquery.query({
-			query: `SELECT * FROM firestore_export.users_raw_latest`
-		});
-		functions.logger.log(
-			`SELECT * FROM firestore_export.users_raw_latest`,
-			result
-		);
-
-		res.json({ result });
 	});

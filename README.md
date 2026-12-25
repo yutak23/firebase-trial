@@ -268,8 +268,7 @@ gcloud iam workload-identity-pools providers update-oidc firebase-trial \
 
 ### デプロイ対象について
 
-CI では `--only functions` のみを対象にしている。BigQuery 拡張機能5個は CI で触ると
-パラメータ入力待ちや意図しない再構成のリスクがあるため除外している。
+CI では `--only functions` のみを対象にしている。
 Hosting は Cloudflare Pages なので元々対象外。
 
 ## システム構成
